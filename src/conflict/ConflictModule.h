@@ -1,4 +1,5 @@
 #pragma once
+#include "AdapterLock.h"
 #include <windows.h>
 #include <mmsystem.h>
 #include "../../SDK/EuroScopePlugIn.h"
@@ -207,7 +208,9 @@ public:
   if(enabled)draw::setLookup([this](const std::string&id){return displayStage(id);});
   if((!enabled||!hookEnabled)&&adapterLock){ReleaseMutex(adapterLock);CloseHandle(adapterLock);adapterLock=nullptr;}
   if(enabled&&hookEnabled&&!draw::installed()){
-   if(!adapterLock){auto lock=CreateMutexW(nullptr,TRUE,L"Local\\ZYZTools.Conflict.SituAdapter");if(lock&&GetLastError()!=ERROR_ALREADY_EXISTS)adapterLock=lock;else if(lock)CloseHandle(lock);}
+   // SiTu draws inside its own EuroScope process. Only duplicate DLLs in
+   // that same process compete for this renderer, not other scope windows.
+   if(!adapterLock){auto lock=CreateMutexW(nullptr,TRUE,ca::situAdapterLockName(GetCurrentProcessId()).c_str());if(lock&&GetLastError()!=ERROR_ALREADY_EXISTS)adapterLock=lock;else if(lock)CloseHandle(lock);}
    auto m=GetModuleHandleW(L"VATCANSitu.dll");
    if(adapterLock&&m&&draw::install(m)){log("SiTu DrawTextA adapter attached");message("SiTu tag adapter attached. Use .ca status for diagnostics.");}
    else if(m&&!hookReported){message("SiTu tag adapter unavailable or used by another ZYZTools copy; native CA list items still work.");hookReported=true;}

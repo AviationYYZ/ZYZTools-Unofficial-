@@ -1,6 +1,6 @@
 {
   "name": "zyztools-test",
-  "version": "2.0.48",
+  "version": "2.0.49",
   "zyzBuildChannel": "test",
   "displayName": "ZYZTools test",
   "description": "ZYZTools EuroScope controller tools and plugin installer",
