@@ -24,7 +24,7 @@ function recordInstruction(callsign,action){
  if(instructorJournal.length>100)instructorJournal.shift();
 }
 // Keep the instructor journal off the student-facing multiplayer snapshot.
-function instructorSnapshot(){return {...shared.snapshot(),instructorJournal:instructorJournal.slice(),runways:training.scenario.runways.map(({airport,name})=>({airport,name}))};}
+function instructorSnapshot(){return {...shared.snapshot(),speedRules:training.scenario.speedRules,speedRuleRevision:training.speedRuleRevision,instructorJournal:instructorJournal.slice(),runways:training.scenario.runways.map(({airport,name})=>({airport,name}))};}
 function send(message){if(process.connected)process.send(message);}
 function status(){const s=training.status(),t=tunnel.status(),l=lease.status();return {slot,engineMode:'zyztools',positionUpdateHz:s.positionUpdateHz,listening:s.listening,running:s.running,elapsed:s.elapsed,clients:s.clients,aircraft:s.scenario.aircraft.length,active:s.aircraft.filter(a=>a.active).length,name:s.scenario.name,tunnel:t.state==='ready'&&verifiedURL!==t.url?'verifying':t.state,code:t.state==='ready'&&verifiedURL===t.url?l.code:'',error:publicError||l.error||t.error||s.error,fsdPort:training.port||16800+slot,panelPort:16810+slot};}
 async function network(){
@@ -64,6 +64,15 @@ process.on('message',m=>{operation=operation.then(async()=>{
    if(m.sessionId!==training.sessionId)throw Error('Scenario changed. Refresh the aircraft dashboard.');
    if(!training.server)throw Error('Start this server first.');
    if(m.operation==='initialOwner')training.registerInstructor(m.callsign);
+   else if(m.operation==='speedRule'){
+    training.editSpeedRule(m,speedRules=>{
+     // Only replace the loaded scenario's rules; never serialize live tracks,
+     // server-owned speed profiles or the instructor's original upload.
+     const file=path.join(folder,'scenario.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+     fs.writeFileSync(file+'.tmp',JSON.stringify({...saved,speedRules}));
+     fs.renameSync(file+'.tmp',file);
+    });
+   }
    else if(m.operation==='command'){training.command(m.callsign,m.command);recordInstruction(m.callsign,m.command);}
    else if(m.operation==='amend'){
     const allowed=['flightRules','type','wake','equipment','origin','destination','alternate','cruiseAltitude','cruiseSpeed','departureTime','actualDepartureTime','enrouteHours','enrouteMinutes','fuelHours','fuelMinutes','remarks','flightPlanRoute','arrivalRunway','squawk'];

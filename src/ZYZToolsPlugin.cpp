@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
+#include "MemoryWarning.h"
 #include <iphlpapi.h>
 #include "BuildChannel.h"
 #include <Windows.h>
@@ -33,6 +34,7 @@
 #include <deque>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <random>
 #include <mutex>
 #include <regex>
@@ -2337,6 +2339,22 @@ public:
             RefreshDepartureAssignmentConfig();
         PollSettingsActions();
         if (Counter % 2 == 0) PublishDepartureDesk();
+        if (Counter % 5 == 0) {
+            MEMORYSTATUSEX memory{}; memory.dwLength=sizeof(memory);
+            if(GlobalMemoryStatusEx(&memory)){
+                constexpr unsigned long long mib=1024ULL*1024;
+                const auto ram=memory.ullAvailPhys/mib, address=memory.ullAvailVirtual/mib, commit=memory.ullAvailPageFile/mib;
+                static MemoryWarning monitor;
+                const auto severity=monitor.sample(ram,address,commit);
+                if(severity){
+                    const std::string msg=std::string(severity==2?"Critical memory pressure":"Low memory")+
+                        ": available RAM "+std::to_string(ram)+" MiB; EuroScope address space "+
+                        std::to_string(address)+" MiB; remaining commit "+std::to_string(commit)+
+                        " MiB. Save work when safe; avoid loading additional profiles or plugins.";
+                    DisplayUserMessage("ZYZTools","MEMORY",msg.c_str(),true,true,true,true,false);
+                }
+            }
+        }
         if(Counter%2==0)ReadAeroViewWind();
         if (Counter % 2 == 0 && (m_cfg.runwayAssignmentConfig != "off" || m_cfg.arrivalAssignmentEnabled))
             for (CFlightPlan fp = FlightPlanSelectFirst(); fp.IsValid(); fp = FlightPlanSelectNext(fp))
@@ -5274,6 +5292,7 @@ private:
         file.close();
         if (file) MoveFileExA((output + ".tmp").c_str(), output.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
+
 
     void PollSettingsActions()
     {

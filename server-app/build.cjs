@@ -15,4 +15,6 @@ for(let i=1;i<=4;i++)fs.copyFileSync(path.join(root,'scenarios/FL110/CYYZ-West-7
 const release=require('../electron-app/src/training-tunnel-release.json'),helper=path.join(root,'build/Tunnel/cloudflared.exe');
 if(require('node:crypto').createHash('sha256').update(fs.readFileSync(helper)).digest('hex')!==release.sha256)throw Error('Bundled tunnel helper checksum mismatch.');
 const config={...require('./package.json').build,directories:{app:stage,output},electronVersion:require('../electron-app/node_modules/electron/package.json').version,extraResources:[{from:helper,to:'tunnel/cloudflared.exe'},{from:path.join(root,'build/Tunnel/LICENSE-cloudflared.txt'),to:'tunnel/LICENSE-cloudflared.txt'},{from:path.join(root,'docs/THREE_SERVER_SETUP.md'),to:'THREE_SERVER_SETUP.md'}]};
+// Optional local Electron archive directory for offline packaging.
+if(process.env.ZYZTOOLS_ELECTRON_DIST)config.electronDist=process.env.ZYZTOOLS_ELECTRON_DIST;
 const builder=require('../electron-app/node_modules/electron-builder');builder.build({projectDir:stage,config,targets:builder.Platform.WINDOWS.createTarget(['nsis'],builder.Arch.ia32),publish:'never'}).then(()=>console.log('Local test installer: '+output)).catch(e=>{console.error(e);process.exitCode=1;});

@@ -83,6 +83,21 @@ function drawJournal(){
  }));
 }
 function draw(){
+ const current=state?.slots.find(s=>s.id===slot);
+ const editor=document.getElementById('instructorWaypointSpeeds');
+ if(editor){
+  const id=slot,g=generation,session=aircraft?.sessionId;
+  editor.model={session,mode:current?.automaticSpeedMode,rules:aircraft?.speedRules,revision:aircraft?.speedRuleRevision,
+   selected:selectedAircraft(),fixes:aircraft?.fixes,save:async patch=>{
+    if(!connected||busy||id!==slot||g!==generation||session!==aircraft?.sessionId)throw Error('Wait for the active session to refresh.');
+    busy=true;generation++;
+    try{
+     const result=await api('action',{slot:id,epoch:current.epoch,action:'speedRule',payload:{sessionId:session,...patch}});
+     if(connected&&slot===id&&aircraft?.sessionId===session)aircraft=result;
+    }finally{busy=false;draw();}
+   }};
+  editor.dispatchEvent(new Event('refresh'));
+ }
  profileEditor.set(aircraft?.jetSpeedProfile||state?.slots.find(s=>s.id===slot)?.jetSpeedProfile,slot+'|'+(aircraft?.sessionId||''),state?.slots.find(s=>s.id===slot)?.aircraftSpeedProfiles,state?.slots.find(s=>s.id===slot)?.automaticSpeedMode);
  $('instructorControls').hidden=!connected;$('instructorPair').hidden=connected;$('instructorSlots').replaceChildren();
  if(!state||!connected)return;

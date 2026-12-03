@@ -20,6 +20,10 @@ int WINAPI render(HDC dc,LPCSTR text,int count,LPRECT rect,UINT flags){
  if(stage==ca::Stage::None&&!id.empty()&&(id.back()=='+'||id.back()=='-'||id.back()=='$'||id.back()=='/')){id.pop_back();stage=lookup(id);}
  if(stage==ca::Stage::None)return original(dc,text,count,rect,flags);
  int save=SaveDC(dc);HFONT large=nullptr;
+ if(!save)return original(dc,text,count,rect,flags);
+ // The marker and fix label sit outside the callsign cell. Also signal
+ // inside the cell so a clipped tag cannot hide the whole indication.
+ SetTextColor(dc,stage>=ca::Stage::Red?RGB(255,40,50):RGB(255,220,0));
  if(stage==ca::Stage::Urgent){
   LOGFONTA f{};auto font=GetCurrentObject(dc,OBJ_FONT);
   if(GetObjectA(font,sizeof(f),&f)){f.lfHeight=int(f.lfHeight*1.4);f.lfWeight=FW_BOLD;large=CreateFontIndirectA(&f);if(large)SelectObject(dc,large);}

@@ -58,11 +58,42 @@ function flightPlan(a,recipient='*A'){
 class LocalTraining{
  constructor(host='127.0.0.1',{liveWeather=false}={}){if(!['127.0.0.1','127.0.0.2'].includes(host))throw Error('Only fixed loopback addresses are supported.');this.host=host;this.liveWeather=liveWeather;this.scenario=normalize({format:'ZYZTools-training',version:1,name:'New scenario',waypoints:[],aircraft:[]});this.clients=new Set();this.aircraft=[];this.running=false;this.elapsed=0;this.scale=1;this.reset();}
  load(raw){if(this.server||this.starting)throw Error('Stop the local server before editing or loading a scenario.');this.scenario=normalize(raw);this.reset();return this.status();}
+ editSpeedRule({sessionId,revision,index,rule},persist){
+  if(sessionId!==this.sessionId||revision!==this.speedRuleRevision)throw Error('The session or restrictions changed. Reload the rule before editing.');
+  const rows=this.scenario.speedRules.slice();
+  if(!Number.isInteger(index)||index< -1||index>=rows.length)throw Error('Choose a valid speed rule.');
+  if(rule===null&&index>=0)rows.splice(index,1);
+  else{
+   const {airport,procedure,runway,fix,kind,knots,aircraftCategory}=rule||{};
+   if(![airport,procedure,runway,fix].every(x=>typeof x==='string')||!Number.isInteger(knots)||!['jet','prop','all'].includes(aircraftCategory)||! /^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(runway)||procedure.length>32)throw Error('Check airport, procedure, runway, aircraft and whole knots IAS.');
+   const [next]=flight.normalizeSpeedRules([{airport,procedure,runway,fix,kind,knots,...(aircraftCategory==='all'?{}:{aircraftCategory}),source:'Instructor · training override'}]);
+   if(rows.some((r,i)=>i!==index&&r.airport===airport&&r.procedure===procedure&&r.runway===runway&&r.fix===fix&&(!r.aircraftCategory||!next.aircraftCategory||r.aircraftCategory===aircraftCategory)))throw Error('An overlapping restriction exists for this fix. Edit it instead.');
+   if(index<0)rows.push(next);else rows[index]=next;
+  }
+  const verified=flight.normalizeSpeedRules(rows);
+  persist(verified);
+  this.scenario.speedRules=verified;
+  this.speedRuleRevision++;
+  for(const a of this.aircraft)if(a.speedMode==='published'&&a.automaticSpeedMode==='free'){
+   a.targetIAS=flight.publishedIAS(a,verified,this.runtimeWaypoints,geometry,this.scenario.runways);
+  }
+ }
  reset(){
+  this.speedRuleRevision=0;
   this.scenario.automaticSpeedMode=this.automaticSpeedMode||'fixed';
   for(const a of this.aircraft||[])if(a.active)this.broadcast(deletion(a));
   this.running=false;this.elapsed=0;this.runtimeWaypoints=structuredClone(this.scenario.waypoints);this.sessionId=crypto.randomUUID();this.aircraft=this.scenario.aircraft.map(a=>{const ias=a.speedBasis==='IAS'?a.speed:flight.tasToIas(a.speed,a.altitude),speed=a.speedBasis==='IAS'?flight.iasToTas(a.speed,a.altitude):a.speed,remaining=a.route.split(' ').filter(Boolean);const start=remaining.indexOf(a.spawnFix);return {...a,speed,ias,baseIAS:ias,targetIAS:ias,speedMode:a.publishedSpeeds?'published':'assigned',paused:false,approachState:'off',legStart:{lat:a.lat,lon:a.lon},assignedSquawk:a.squawk,trackingController:'',scratchpad:a.scratchpad||'',active:a.spawnTime===0,identUntil:0,identActive:false,targetAltitude:a.altitude,targetSpeed:speed,targetHeading:a.heading,turnDirection:0,passedFixes:start>=0?remaining.slice(0,start):[],remaining:start>=0?remaining.slice(start):remaining,navigation:a.route?'route':'heading'};});
   for(const a of this.aircraft){
+   // Older generators explicitly write 2250 as the default. Vary that
+   // baseline once per aircraft, without modifying the saved scenario.
+   const seed=crypto.createHash('sha256').update(this.scenario.name+'|'+a.callsign).digest().readUInt32BE(0);
+   a.responseFactor=.94+((seed>>>12)%121)/1000;
+   if(a.rate===2250||a.rate===2500){
+    const group=jetProfiles.select(a,{prop:true,highProp:true},require('./training-performance').isJet(a));
+    const [low,high]=group==='prop'?[500,1100]:group==='highProp'?[1100,1900]:[1800,2700];
+    a.verticalFactor=.86+(seed%281)/1000;
+    a.rate=low+50*(seed%((high-low)/50+1));
+   }
    a.jetSpeedProfile=this.scenario.jetSpeedProfile;
    a.aircraftSpeedProfiles=this.scenario.aircraftSpeedProfiles;
    a.automaticSpeedMode=this.automaticSpeedMode||'fixed';
@@ -156,13 +187,23 @@ class LocalTraining{
    const w=a.wind=inArea?weather.sample(profile,a.altitude):null;
    const toTas=ias=>w?weather.iasToTas(ias,w):flight.iasToTas(ias,a.altitude),toIas=tas=>w?weather.tasToIas(tas,w):flight.tasToIas(tas,a.altitude);
    if(a.speedMode==='mach')a.targetIAS=toIas(w?a.targetMach*weather.sound(w.kelvin):flight.machToTas(a.targetMach,a.altitude));
-   if(a.speedMode==='published'||a.speedBasis==='IAS'||a.iasCommand){a.ias=approach(a.ias,a.targetIAS,2*step);a.speed=toTas(a.ias);a.targetSpeed=toTas(a.targetIAS);}else{a.speed=approach(a.speed,a.targetSpeed,2*step);a.ias=toIas(a.speed);}
+   if(a.speedMode==='published'||a.speedBasis==='IAS'||a.iasCommand){
+    // Keep indicated speed continuous through density and weather changes.
+    // Groundspeed can still change independently with the wind.
+    const nextIAS=require('./training-performance').nextIAS(a,a.ias??toIas(a.speed),a.targetIAS,step);
+    a.speed=toTas(nextIAS);a.ias=nextIAS;a.targetSpeed=toTas(a.targetIAS);
+   }else{a.speed=approach(a.speed,a.targetSpeed,2*step);a.ias=toIas(a.speed);}
    ({speed:a.groundSpeed,track:a.groundTrack}=weather.motion(a.heading,a.speed,w));
    if(a.navigation==='hold'&&a.hold)require('./training-hold').guide(a,step,geometry,move);
    if(a.navigation==='route'&&a.remaining.length&&!['localizer captured','glideslope captured'].includes(a.approachState))flight.guideRoute(a,fixes,geometry,move,this.scenario.runways.find(r=>r.airport===a.destination&&r.name===a.arrivalRunway));
    if(a.approachState!=='off')flight.guideApproach(a,this.scenario.runways,geometry);
    if(a.paused)continue;
-   const previousAltitude=a.altitude;a.altitude=approach(a.altitude,a.targetAltitude,(a.approachState==='glideslope captured'?a.approachRate:crossingRate??a.rate)/60*step);a.verticalSpeed=step>0?(a.altitude-previousAltitude)*60/step:0;
+   const previousAltitude=a.altitude,error=a.targetAltitude-a.altitude;
+   if(a.verticalFactor&&!a.manualRate&&crossingRate==null&&a.approachState!=='glideslope captured'){
+    const vs=require('./training-performance').verticalSpeed(a,step,toIas),change=vs*step/60;
+    a.altitude+=error===0?0:Math.sign(change)===Math.sign(error)&&Math.abs(change)>=Math.abs(error)?error:change;
+   }else a.altitude=approach(a.altitude,a.targetAltitude,(a.approachState==='glideslope captured'?a.approachRate:crossingRate??a.rate)/60*step);
+   a.verticalSpeed=step>0?(a.altitude-previousAltitude)*60/step:0;
    flight.turnMotion(a,step);
    ({speed:a.groundSpeed,track:a.groundTrack}=weather.motion(a.heading,a.speed,w));
    Object.assign(a,move(a,a.groundSpeed/3600*step,a.groundTrack));
@@ -200,7 +241,7 @@ class LocalTraining{
    }
    a.revision=(a.revision||0)+1;return this.status();
   }
-  if(parts[0]==='IAS'&&parts[2]==='UNTIL'){restrictions.speed(a,Number(parts[1]),parts[3]);a.targetIAS=Number(parts[1]);a.revision=(a.revision||0)+1;return this.status();}
+  if(parts[0]==='IAS'&&parts[2]==='UNTIL'){restrictions.speed(a,Number(parts[1]),parts[3]);a.targetIAS=a.speedRestrictions.reduce((first,r)=>a.remaining.indexOf(r.fix)<a.remaining.indexOf(first.fix)?r:first).knots;a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='CROSS'){restrictions.cross(a,parts[1],Number(parts[3]));a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='RESTRICTIONS'){if(parts[1]==='SPEED'){restrictions.clearSpeed(a);a.targetIAS=flight.publishedIAS(a,this.scenario.speedRules,this.runtimeWaypoints||this.scenario.waypoints,geometry,this.scenario.runways);}else restrictions.clearCross(a);a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='IDENT'&&parts.length===1){a.revision=(a.revision||0)+1;a.identUntil=this.elapsed+18;a.identActive=true;return this.status();}if(parts.length!==2)throw Error('Use ALT, RATE, SPD, HDG/LHDG/RHDG, DCT, SQ, MODE, IDENT or ROUTE RESUME.');
