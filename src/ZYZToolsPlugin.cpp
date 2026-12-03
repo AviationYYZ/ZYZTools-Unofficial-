@@ -2322,8 +2322,83 @@ public:
         ObserveStatisticsRadarTarget(RadarTarget);
     }
 
+    // Local opt-in position recorder. No socket writes, controller messages,
+    // login data, pilot names or remarks. Close each frame independently.
+    std::string liveReplayFile;
+    ULONGLONG liveReplayStart=0,liveReplayLast=0;
+    void RecordScopeTraffic()
+    {
+        const int connection=GetConnectionType();
+        if(connection!=CONNECTION_TYPE_DIRECT && connection!=CONNECTION_TYPE_VIA_PROXY){liveReplayFile.clear();return;}
+        const auto now=GetTickCount64();
+        if(now-liveReplayLast<4500)return;
+        liveReplayLast=now;
+        char base[MAX_PATH]{};
+        const auto n=GetEnvironmentVariableA("APPDATA",base,MAX_PATH);
+        if(!n||n>=MAX_PATH)return;
+#ifdef ZYZTOOLS_TEST_BUILD
+        const std::string dir=std::string(base)+"\\ZYZTools-test\\Sweatbox Replays\\";
+#else
+        const std::string dir=std::string(base)+"\\ZYZTools\\Sweatbox Replays\\";
+#endif
+        if(GetFileAttributesA((dir+"live.enabled").c_str())==INVALID_FILE_ATTRIBUTES ||
+           m_trainingCommands.LocalPlaybackOrTraining()){liveReplayFile.clear();return;}
+        const bool fresh=liveReplayFile.empty();
+        if(fresh){
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            liveReplayFile=dir+std::to_string(ms)+"-live-"+std::to_string(GetCurrentProcessId())+".zyzr";
+            liveReplayStart=now;
+        }
+        std::ostringstream rows;
+        rows.imbue(std::locale::classic());
+        rows<<std::setprecision(10)<<'[';
+        auto clean=[](const char* value,size_t limit=16){
+            std::string s;
+            if(value)for(;*value&&s.size()<limit;++value){
+                const char c=*value;
+                if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='/'||c=='-'||c=='_'||c=='.'||c==' ')s+=c;
+            }
+            return s;
+        };
+        int count=0;
+        for(auto a=RadarTargetSelectFirst();a.IsValid();a=RadarTargetSelectNext(a)){
+            const auto p=a.GetPosition();if(!p.IsValid())continue;
+            const auto point=p.GetPosition();const auto cs=clean(a.GetCallsign());
+            const double heading=p.GetReportedHeadingTrueNorth();
+            if(cs.empty()||!std::isfinite(heading)||!std::isfinite(point.m_Latitude)||!std::isfinite(point.m_Longitude))continue;
+            if(count++)rows<<',';
+            rows<<"[\""<<cs<<"\","<<point.m_Latitude<<','<<point.m_Longitude<<','<<p.GetPressureAltitude()
+                <<','<<a.GetGS()<<','<<heading<<",\""<<clean(p.GetSquawk(),4)<<"\"";
+            auto fp=a.GetCorrelatedFlightPlan();
+            if(fp.IsValid()){
+                const auto data=fp.GetFlightPlanData();
+                rows<<",\""<<clean(data.GetAircraftFPType())<<"\",\""<<clean(data.GetOrigin())<<"\",\""
+                    <<clean(data.GetDestination())<<"\",\""<<clean(data.GetRoute(),512)<<"\",\""
+                    <<clean(data.GetArrivalRwy())<<"\","<<data.GetFinalAltitude()<<",\""
+                    <<clean(fp.GetTrackingControllerCallsign())<<"\","<<fp.GetControllerAssignedData().GetClearedAltitude();
+            }
+            rows<<']';
+        }
+        rows<<']';
+        std::ofstream file(liveReplayFile,std::ios::binary|std::ios::app);
+        auto frame=[&](double time,const std::string &data){
+            const DWORD size=static_cast<DWORD>(data.size());
+            file.write(reinterpret_cast<const char*>(&time),8);
+            file.write(reinterpret_cast<const char*>(&size),4);
+            file.write(data.data(),size);
+        };
+        if(fresh)frame(-1,"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Live traffic\",\"waypoints\":[],\"variation\":0}");
+        frame(double(now-liveReplayStart)/1000.0,rows.str());
+        file.close();
+        if(!file){
+            liveReplayFile.clear();liveReplayLast=now;
+            DisplayUserMessage("ZYZTools","Replay","Unable to write local traffic recording. Check storage.",true,true,false,false,false);
+        }
+    }
+
     void OnTimer(int Counter) override
     {
+        try{RecordScopeTraffic();}catch(...){liveReplayFile.clear();}
         TickWaypointAlerts();
         if (Counter % 2 == 0) PollGlobalAnnouncement();
         const auto trainingSelf=ControllerMyself();

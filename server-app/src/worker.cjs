@@ -5,6 +5,7 @@ if(![1,2,3,4,5,6].includes(slot)||!folder)process.exit(2);
 const training=new LocalTraining('127.0.0.1',{liveWeather:process.env.ZYZTOOLS_CALM_WEATHER!=='1'}),shared=new TrainingMultiplayer(training,16810+slot,{pilotControls:true}),tunnel=new TrainingTunnel(helper,()=>shared.server?shared.status().url:null,{launch:(...args)=>{const child=require('node:child_process').spawn(...args);child.once('spawn',()=>send({tunnelPid:child.pid}));return child;}}),lease=new DirectoryLease();
 const readiness=new (engine('training-fsd-tunnel').FsdConnector)('127.0.0.2');
 tunnel.configFolder=folder;
+training.enableRecording(path.join(folder,'Sweatbox Replays'));
 let stopping=false,operation=Promise.resolve(),networkBusy=false,nextLease=0,nextTunnel=0,verifiedURL='',publicError='';
 const instructorJournal=[];
 training.planResolver=a=>{
@@ -24,7 +25,7 @@ function recordInstruction(callsign,action){
  if(instructorJournal.length>100)instructorJournal.shift();
 }
 // Keep the instructor journal off the student-facing multiplayer snapshot.
-function instructorSnapshot(){return {...shared.snapshot(),speedRules:training.scenario.speedRules,speedRuleRevision:training.speedRuleRevision,instructorJournal:instructorJournal.slice(),runways:training.scenario.runways.map(({airport,name})=>({airport,name}))};}
+function instructorSnapshot(){return {...shared.snapshot(),replay:training.replay.status(),speedRules:training.scenario.speedRules,speedRuleRevision:training.speedRuleRevision,instructorJournal:instructorJournal.slice(),runways:training.scenario.runways.map(({airport,name})=>({airport,name}))};}
 function send(message){if(process.connected)process.send(message);}
 function status(){const s=training.status(),t=tunnel.status(),l=lease.status();return {slot,engineMode:'zyztools',positionUpdateHz:s.positionUpdateHz,listening:s.listening,running:s.running,elapsed:s.elapsed,clients:s.clients,aircraft:s.scenario.aircraft.length,active:s.aircraft.filter(a=>a.active).length,name:s.scenario.name,tunnel:t.state==='ready'&&verifiedURL!==t.url?'verifying':t.state,code:t.state==='ready'&&verifiedURL===t.url?l.code:'',error:publicError||l.error||t.error||s.error,fsdPort:training.port||16800+slot,panelPort:16810+slot};}
 async function network(){
@@ -63,6 +64,9 @@ process.on('message',m=>{operation=operation.then(async()=>{
    if(m.operation==='snapshot'){send({id:m.id,result:instructorSnapshot()});return;}
    if(m.sessionId!==training.sessionId)throw Error('Scenario changed. Refresh the aircraft dashboard.');
    if(!training.server)throw Error('Start this server first.');
+   if(m.operation==='replay'){
+    send({id:m.id,result:training.replay.control(m.payload)});return;
+   }
    if(m.operation==='initialOwner')training.registerInstructor(m.callsign);
    else if(m.operation==='speedRule'){
     training.editSpeedRule(m,speedRules=>{

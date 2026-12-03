@@ -112,6 +112,7 @@ public:
         command=line.substr(1);return true;
     }
     bool TrainingContext() const {std::string nonce,session;return Binding(nonce,session)&&TrainingSocketPort()!=0;}
+    bool LocalPlaybackOrTraining() const {return TrainingSocketPort()!=0;}
     bool PilotAircraft(const std::string &cs) const {return pilotControls&&GetTickCount64()-predictionVerified<2500&&predictionCallsigns.find(","+cs+",")!=std::string::npos;}
     std::string PilotContext(const std::string &cs) const {std::string nonce,session;return Callsign(cs)&&PilotAircraft(cs)&&Binding(nonce,session)&&TrainingSocketPort()?nonce+"|"+session:"";}
     const std::vector<PilotTag>& PilotTags() const {static const std::vector<PilotTag> empty;return GetTickCount64()-pilotTagsVerified<2500?pilotTags:empty;}

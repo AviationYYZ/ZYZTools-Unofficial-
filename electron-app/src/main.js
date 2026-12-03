@@ -51,6 +51,7 @@ function guarded(channelName,handler){
 const localTraining=new (require('./local-training').LocalTraining)(channel.test?'127.0.0.1':'127.0.0.2',{liveWeather:process.env.ZYZTOOLS_CALM_WEATHER!=='1'});
 const trainingMultiplayer=new (require('./training-multiplayer').TrainingMultiplayer)(localTraining,channel.test?6811:6812);
 const trainingConnector=new (require('./training-fsd-tunnel').FsdConnector)(channel.test?'127.0.0.1':'127.0.0.2');
+localTraining.enableRecording(path.join(app.getPath('userData'),'Sweatbox Replays'));
 const tunnelCache=path.join(app.getPath('userData'),'managed-tunnel');
 const trainingTunnel=new (require('./training-tunnel').TrainingTunnel)(tunnelCache,()=>trainingMultiplayer.server?trainingMultiplayer.status().url:null,{verify:()=>{
  const pinned=require('./training-tunnel-release.json'),source=app.isPackaged?path.join(process.resourcesPath,'tunnel/cloudflared.bin'):path.resolve(__dirname,'../../build/Tunnel/cloudflared.exe');
@@ -1030,9 +1031,25 @@ guarded('discord:save', async (_event, folder, value) => {
 
 guarded("app:initialState", async () => {const status=await runtimeState();return {...getInitialState(status.blocked),runtime:status};});
 guarded('training:action',async(_event,action,value)=>{
+  if(action==='liveReplay'){
+   appPolicy?.assert('replay');appPolicy?.assert('replayCapture');
+   const dir=localTraining.replay.folder,flag=path.join(dir,'live.enabled');
+   if(value===true){fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(flag,'on');}
+   if(value===false)fs.rmSync(flag,{force:true});
+   return fs.existsSync(flag);
+  }
   if(['load','demo','start'].includes(action))appPolicy?.assert('localTraining');
   if(['routePreview','speedRules'].includes(action))appPolicy?.assert('scenarioBuilder');
   if(action==='status')return localTraining.status();
+  if(action==='replay'){
+   appPolicy?.assert('localTraining');
+   if(value.op==='open'&&String(value.id).includes('-live-')){
+    appPolicy?.assert('replayPlayback');
+    if(trainingMultiplayer.server||trainingMultiplayer.starting||trainingTunnel.status().running)throw Error('Stop shared hosting before opening local traffic recordings.');
+   }
+   if(value.sessionId!==localTraining.sessionId)throw Error('Session changed. Refresh first.');
+   return localTraining.replay.control(value);
+  }
   if(action==='updateRate')return localTraining.updateRate(value);
   if(action==='speedProfile')return localTraining.speedProfile(value.profile,value.group);
   if(action==='load')return localTraining.load(prepareTraining(value));
@@ -1083,6 +1100,7 @@ guarded('training:sector',async(_event,choose=false)=>{
   const data=getTrainingSector();return {...data,navPointCount:data.navPoints?.length||0,airwayCount:data.airways?.length||0,procedureCount:data.procedures?.length||0,navPoints:undefined,airways:undefined,procedures:undefined};
 });
 guarded('training:multiplayer',async(_event,action,value)=>{
+ if(localTraining.replay.tape?.live&&['hostStart','start','tunnelStart','inviteCopy'].includes(action))throw Error('Live traffic recordings are local playback only.');
  if(['inviteJoin','connectorStart'].includes(action))appPolicy?.assert('trainingStudent');
  if(['hostStart','start','tunnelStart','inviteCopy'].includes(action)){appPolicy?.assert('localTraining');appPolicy?.assert('trainingHost');}
  if(action==='inviteCopy'){const t=trainingTunnel.status();if(t.state!=='ready'||!trainingMultiplayer.server)throw Error('Wait for the internet tunnel to be ready.');require('electron').clipboard.writeText(require('./training-invite').makeInvite(t.url,trainingMultiplayer.token));return {copied:true};}

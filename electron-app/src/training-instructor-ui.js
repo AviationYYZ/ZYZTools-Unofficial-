@@ -84,6 +84,13 @@ function drawJournal(){
 }
 function draw(){
  const current=state?.slots.find(s=>s.id===slot);
+ const replaySlot=slot;
+ window.showTrainingReplay?.('instructorReplay',aircraft,async payload=>{
+  if(busy||!connected||slot!==replaySlot||!current)throw Error('Wait for the selected slot.');
+  const result=await api('action',{slot:replaySlot,epoch:current.epoch,action:'replay',payload});
+  if(payload.op!=='list')await refresh();
+  return result;
+ });
  const editor=document.getElementById('instructorWaypointSpeeds');
  if(editor){
   const id=slot,g=generation,session=aircraft?.sessionId;
