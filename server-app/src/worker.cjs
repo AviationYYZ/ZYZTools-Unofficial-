@@ -69,6 +69,16 @@ process.on('message',m=>{operation=operation.then(async()=>{
    }
    if(m.operation==='initialOwner')training.registerInstructor(m.callsign);
    else if(m.operation==='speedRule'){
+    const preset=path.join(folder,'published-speeds.json');
+    if(m.preset==='save'){
+     if(training.replay.tape||m.revision!==training.speedRuleRevision)throw Error('Refresh the active session first.');
+     fs.writeFileSync(preset+'.tmp',JSON.stringify(training.scenario.speedRules));
+     fs.renameSync(preset+'.tmp',preset);
+    }else{
+    if(m.preset==='load'){
+     if(!fs.existsSync(preset))throw Error('No published speeds saved on this slot yet.');
+     m.savedRules=JSON.parse(fs.readFileSync(preset,'utf8'));
+    }
     training.editSpeedRule(m,speedRules=>{
      // Only replace the loaded scenario's rules; never serialize live tracks,
      // server-owned speed profiles or the instructor's original upload.
@@ -76,6 +86,7 @@ process.on('message',m=>{operation=operation.then(async()=>{
      fs.writeFileSync(file+'.tmp',JSON.stringify({...saved,speedRules}));
      fs.renameSync(file+'.tmp',file);
     });
+    }
    }
    else if(m.operation==='command'){training.command(m.callsign,m.command);recordInstruction(m.callsign,m.command);}
    else if(m.operation==='amend'){

@@ -85,7 +85,7 @@ function drawJournal(){
 function draw(){
  const current=state?.slots.find(s=>s.id===slot);
  const replaySlot=slot;
- window.showTrainingReplay?.('instructorReplay',aircraft,async payload=>{
+ window.showTrainingReplay?.('instructorReplay',aircraft||{sessionId:'slot-'+slot,listening:false},async payload=>{
   if(busy||!connected||slot!==replaySlot||!current)throw Error('Wait for the selected slot.');
   const result=await api('action',{slot:replaySlot,epoch:current.epoch,action:'replay',payload});
   if(payload.op!=='list')await refresh();
@@ -123,6 +123,10 @@ function draw(){
  picker.value=choices.includes(wanted)?wanted:'';
  const target=selectedAircraft();$('instructorAircraftGuidance').textContent=target?[target.callsign,target.navigationNotice,(['published','restriction'].includes(target.speedMode)?target.speedNotice:target.speedMode==='mach'?'Assigned Mach '+target.targetMach:'Assigned IAS '+Math.round(target.targetIAS||0)),target.approachNotice,target.crossingNotice].filter(Boolean).join(' | '):'Select a spawned aircraft to enable controls.';
  $('instructorExportRoster').disabled=!aircraft?.aircraft.length;
+ if(target&&Number.isFinite(target.trueAirspeed)&&Number.isFinite(target.ias)){
+  const effect=Math.round(target.speed-target.trueAirspeed);
+  $('instructorAircraftGuidance').textContent+=' | IAS '+Math.round(target.ias)+' · TAS '+Math.round(target.trueAirspeed)+' · GS '+Math.round(target.speed)+' · Wind effect '+(effect>0?'+':'')+effect+' kt';
+ }
  drawRoster();
  drawMonitor(target);drawJournal();
  const can=live&&!!aircraft&&!!$('instructorSelected').value&&!busy;

@@ -40,6 +40,12 @@ function RuleDesk({mode,rules,revision,selected,fixes,save}){
   }catch(error){tell(error.message);}
   finally{setPending(false);}
  }
+ async function preset(action){
+  if(!window.confirm(action==='save'?'Replace the saved speed set on this server slot with these '+rules.length+' rules?':'Replace the current scenario’s rules with the saved set from this slot?'))return;
+  setPending(true);
+  try{await save({preset:action,revision});search('');tell(action==='save'?'Saved on this slot. Load this set after importing another scenario.':'Loaded saved restrictions.');}
+  catch(e){tell(e.message);}finally{setPending(false);}
+ }
  const stale=draft&&draft.revision!==revision;
  return <div className="speed-desk">
   <p><strong>{mode==='free'?'Realistic Free · active':'Fixed mode · rules inactive'}</strong> · {mode!=='free'&&'Choose Realistic Free in Aircraft speed profiles. '}Edits stay with this server’s scenario through resets and restarts. Manual instructions take priority.</p>
@@ -65,6 +71,7 @@ function RuleDesk({mode,rules,revision,selected,fixes,save}){
   </fieldset>:<>
    <div className="rule-search"><input type="search" aria-label="Search restrictions" value={query} placeholder="Find STAR, runway or waypoint" onChange={e=>search(e.target.value)}/>
     <button className="primary" onClick={()=>open(-1)}>Add restriction</button></div>
+   <div className="buttons"><button disabled={pending||!rules.length} onClick={()=>preset('save')}>Save speed set · {rules.length}</button><button disabled={pending} onClick={()=>preset('load')}>Load saved speeds</button></div>
    <div className="rule-list">
     {matches.map(({index,rule:r})=><button key={index} title={r.source} onClick={()=>open(index)}>
      <strong>{r.fix}</strong><span>{kinds[r.kind]} {r.knots} kt</span>

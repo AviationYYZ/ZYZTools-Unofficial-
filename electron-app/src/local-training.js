@@ -58,12 +58,13 @@ function flightPlan(a,recipient='*A'){
 class LocalTraining{
  constructor(host='127.0.0.1',{liveWeather=false}={}){if(!['127.0.0.1','127.0.0.2'].includes(host))throw Error('Only fixed loopback addresses are supported.');this.host=host;this.liveWeather=liveWeather;this.scenario=normalize({format:'ZYZTools-training',version:1,name:'New scenario',waypoints:[],aircraft:[]});this.clients=new Set();this.aircraft=[];this.running=false;this.elapsed=0;this.scale=1;this.reset();}
  load(raw){if(this.server||this.starting)throw Error('Stop the local server before editing or loading a scenario.');this.scenario=normalize(raw);this.reset();return this.status();}
- editSpeedRule({sessionId,revision,index,rule},persist){
+ editSpeedRule({sessionId,revision,index,rule,savedRules},persist){
   if(this.replay?.tape)throw Error('Exit replay first.');
   if(sessionId!==this.sessionId||revision!==this.speedRuleRevision)throw Error('The session or restrictions changed. Reload the rule before editing.');
   const rows=this.scenario.speedRules.slice();
-  if(!Number.isInteger(index)||index< -1||index>=rows.length)throw Error('Choose a valid speed rule.');
-  if(rule===null&&index>=0)rows.splice(index,1);
+  if(savedRules!==undefined)rows.splice(0,rows.length,...flight.normalizeSpeedRules(savedRules));
+  else if(!Number.isInteger(index)||index< -1||index>=rows.length)throw Error('Choose a valid speed rule.');
+  else if(rule===null&&index>=0)rows.splice(index,1);
   else{
    const {airport,procedure,runway,fix,kind,knots,aircraftCategory}=rule||{};
    if(![airport,procedure,runway,fix].every(x=>typeof x==='string')||!Number.isInteger(knots)||!['jet','prop','all'].includes(aircraftCategory)||! /^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(runway)||procedure.length>32)throw Error('Check airport, procedure, runway, aircraft and whole knots IAS.');

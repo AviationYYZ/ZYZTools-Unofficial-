@@ -52,6 +52,14 @@ const localTraining=new (require('./local-training').LocalTraining)(channel.test
 const trainingMultiplayer=new (require('./training-multiplayer').TrainingMultiplayer)(localTraining,channel.test?6811:6812);
 const trainingConnector=new (require('./training-fsd-tunnel').FsdConnector)(channel.test?'127.0.0.1':'127.0.0.2');
 localTraining.enableRecording(path.join(app.getPath('userData'),'Sweatbox Replays'));
+function markPlayback(){
+ const marker=path.join(localTraining.replay.folder,'playback.active');
+ try{
+  if(localTraining.replay.tape)fs.writeFileSync(marker,String(Math.floor(Date.now()/1000)));
+  else if(fs.existsSync(marker))fs.unlinkSync(marker);
+ }catch{}
+}
+setInterval(markPlayback,5000).unref();
 const tunnelCache=path.join(app.getPath('userData'),'managed-tunnel');
 const trainingTunnel=new (require('./training-tunnel').TrainingTunnel)(tunnelCache,()=>trainingMultiplayer.server?trainingMultiplayer.status().url:null,{verify:()=>{
  const pinned=require('./training-tunnel-release.json'),source=app.isPackaged?path.join(process.resourcesPath,'tunnel/cloudflared.bin'):path.resolve(__dirname,'../../build/Tunnel/cloudflared.exe');
@@ -1031,6 +1039,13 @@ guarded('discord:save', async (_event, folder, value) => {
 
 guarded("app:initialState", async () => {const status=await runtimeState();return {...getInitialState(status.blocked),runtime:status};});
 guarded('training:action',async(_event,action,value)=>{
+  if(action==='captureStatus'){
+   const dir=localTraining.replay.folder;
+   if(!fs.existsSync(path.join(dir,'live.enabled')))return 'Recording off';
+   const latest=fs.readdirSync(dir).filter(f=>/^\d{13}-live-\d+\.zyzr$/.test(f))
+    .reduce((time,f)=>Math.max(time,fs.statSync(path.join(dir,f)).mtimeMs),0);
+   return Date.now()-latest<15000?'Recording · receiving traffic':latest?'Last frame: '+new Date(latest).toLocaleString():'Waiting for EuroScope. Check the matching DLL is loaded and the scope is connected.';
+  }
   if(action==='liveReplay'){
    appPolicy?.assert('replay');appPolicy?.assert('replayCapture');
    const dir=localTraining.replay.folder,flag=path.join(dir,'live.enabled');
@@ -1048,7 +1063,7 @@ guarded('training:action',async(_event,action,value)=>{
     if(trainingMultiplayer.server||trainingMultiplayer.starting||trainingTunnel.status().running)throw Error('Stop shared hosting before opening local traffic recordings.');
    }
    if(value.sessionId!==localTraining.sessionId)throw Error('Session changed. Refresh first.');
-   return localTraining.replay.control(value);
+   const result=localTraining.replay.control(value);markPlayback();return result;
   }
   if(action==='updateRate')return localTraining.updateRate(value);
   if(action==='speedProfile')return localTraining.speedProfile(value.profile,value.group);

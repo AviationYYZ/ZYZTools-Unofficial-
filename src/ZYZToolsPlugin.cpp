@@ -2329,7 +2329,7 @@ public:
     void RecordScopeTraffic()
     {
         const int connection=GetConnectionType();
-        if(connection!=CONNECTION_TYPE_DIRECT && connection!=CONNECTION_TYPE_VIA_PROXY){liveReplayFile.clear();return;}
+        if(connection!=CONNECTION_TYPE_DIRECT && connection!=CONNECTION_TYPE_VIA_PROXY && connection!=CONNECTION_TYPE_SIMULATOR_CLIENT && connection!=CONNECTION_TYPE_SWEATBOX){liveReplayFile.clear();return;}
         const auto now=GetTickCount64();
         if(now-liveReplayLast<4500)return;
         liveReplayLast=now;
@@ -2341,8 +2341,13 @@ public:
 #else
         const std::string dir=std::string(base)+"\\ZYZTools\\Sweatbox Replays\\";
 #endif
-        if(GetFileAttributesA((dir+"live.enabled").c_str())==INVALID_FILE_ATTRIBUTES ||
-           m_trainingCommands.LocalPlaybackOrTraining()){liveReplayFile.clear();return;}
+        if(GetFileAttributesA((dir+"live.enabled").c_str())==INVALID_FILE_ATTRIBUTES){liveReplayFile.clear();return;}
+        const bool local=m_trainingCommands.LocalPlaybackOrTraining();
+        if(local){
+            std::ifstream playback(dir+"playback.active");
+            long long stamp=0;
+            if(playback>>stamp && std::time(nullptr)-stamp<15){liveReplayFile.clear();return;}
+        }
         const bool fresh=liveReplayFile.empty();
         if(fresh){
             const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2387,9 +2392,10 @@ public:
             file.write(reinterpret_cast<const char*>(&size),4);
             file.write(data.data(),size);
         };
-        if(fresh)frame(-1,"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Live traffic\",\"waypoints\":[],\"variation\":0}");
+        if(fresh)frame(-1,local?"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Training backup\",\"waypoints\":[],\"variation\":0}":"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Live traffic\",\"waypoints\":[],\"variation\":0}");
         frame(double(now-liveReplayStart)/1000.0,rows.str());
         file.close();
+        if(file&&fresh)DisplayUserMessage("ZYZTools","Replay","Traffic recording started on this PC.",true,true,false,false,false);
         if(!file){
             liveReplayFile.clear();liveReplayLast=now;
             DisplayUserMessage("ZYZTools","Replay","Unable to write local traffic recording. Check storage.",true,true,false,false,false);

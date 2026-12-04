@@ -17,7 +17,11 @@
    const pane=document.querySelector('#localReplay details');
    if(pane){pane.open=true;pane.scrollIntoView({block:'center'});}
   };
-  configure();
+  async function check(){
+   if(!toggle.checked||toggle.disabled)return;
+   try{const text=await window.preferredCyyzPdc.training('captureStatus');if(toggle.checked)status.textContent=text;}catch(e){status.textContent=e.message;}
+  }
+  configure().then(check);setInterval(check,5000);
  }
  const clock=t=>new Date(Math.max(0,t||0)*1000).toISOString().slice(11,19);
  function panel(host){
@@ -41,12 +45,12 @@
   const buttons=()=>{
    for(const b of host.querySelectorAll('button')){
     const op=b.dataset.op;
-    b.disabled=pending||!state?.listening||(op==='open'&&(!list.value||state.running))||
+    b.disabled=pending||(!state?.listening&&op!=='list')||(op==='open'&&(!list.value||state.running))||
      (op==='pause'&&!state.running)||(op==='play'&&state.running);
    }
   };
   async function act(op){
-   if(pending||!state?.replay)return;
+   if(pending||(!state?.replay&&op!=='list'))return;
    const sessionId=session;
    pending=true;buttons();note.textContent='';
    try{
@@ -57,7 +61,7 @@
     const result=await send({sessionId,op,value,id:list.value});
     if(op==='list'&&session===sessionId){
      list.replaceChildren(...result.map(r=>new Option(new Date(Number(r.id.slice(0,13))).toLocaleString()+' · '+r.name+' · '+(r.bytes/1048576).toFixed(1)+' MB',r.id)));
-     note.textContent=result.length?'Pause the exercise to open a recording.':'No recorded sessions on this host yet.';
+     note.textContent=result.length?(state.listening?'Pause the exercise to open a recording.':'Start paused, then find recordings again to play.'):'No recorded sessions on this host yet.';
     }
    }catch(e){if(session===sessionId)note.textContent=e.message;}
    finally{pending=false;buttons();}
@@ -74,7 +78,7 @@
     session=state?.sessionId;list.replaceChildren();note.textContent='';scrubbing=false;lastRate=null;
    }
    const r=state?.replay;
-   q('span').textContent=!state?.listening?'Start paused to browse':!r?'Update the server':r.error?r.error:
+   q('span').textContent=!state?.listening?'Browse recordings':!r?'Update the server':r.error?r.error:
     r.playing?(state.running?'Playing':'Paused')+' · '+r.rate+'×':r.recording?(state.running?'Recording':'Recording paused'):'Ready to record';
    q('[data-library]').hidden=!!r?.playing;q('[data-player]').hidden=!r?.playing;
    if(r?.playing){

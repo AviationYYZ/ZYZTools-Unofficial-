@@ -86,9 +86,10 @@ class InstructorHub{
   }catch(e){if(!res.destroyed&&!res.headersSent)this.reply(res,400,{error:e.message||'Instructor request failed.'});}
  }
  async apply(v){const id=v.slot,p=v.payload||{};
+  if(v.action==='replay'&&p.op==='list')return new (engine('training-replay').Replay)(null,path.join(this.manager.dir(id),'Sweatbox Replays')).list();
   if(v.action==='replay')return this.manager.call(id,'instructor',{operation:'replay',sessionId:p.sessionId,payload:p});
   if(v.action==='speedProfile')return this.manager.speedProfile(id,p.profile,p.group);
-  if(v.action==='speedRule')return this.manager.call(id,'instructor',{operation:'speedRule',sessionId:p.sessionId,index:p.index,rule:p.rule,revision:p.revision});
+  if(v.action==='speedRule')return this.manager.call(id,'instructor',{operation:'speedRule',sessionId:p.sessionId,index:p.index,rule:p.rule,revision:p.revision,preset:p.preset});
   if(v.action==='updateRate'){if(Object.keys(p).some(k=>k!=='hz'))throw Error('Invalid position update setting.');return this.manager.updateRate(id,p.hz);}
   if(v.action==='studentInvite')return {invite:await this.manager.call(id,'invite')};
   if(['command','amend','initialOwner'].includes(v.action)){
