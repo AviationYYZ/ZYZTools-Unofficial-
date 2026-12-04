@@ -2411,6 +2411,24 @@ public:
         CFlightPlan trainingFp=FlightPlanSelectASEL(); CRadarTarget trainingRt=RadarTargetSelectASEL();
         const std::string trainingSelected=trainingFp.IsValid()?trainingFp.GetCallsign():trainingRt.IsValid()?trainingRt.GetCallsign():"";
         const std::string trainingResult=m_trainingCommands.Tick(trainingSelected,GetConnectionType()==CONNECTION_TYPE_DIRECT&&trainingSelf.IsValid()?trainingSelf.GetCallsign():"");
+        for(const auto &row:m_trainingCommands.TakeSituAssignments()){
+            if(GetConnectionType()!=CONNECTION_TYPE_DIRECT)break;
+            std::istringstream stream(row);std::string cs,field,value;
+            if(!std::getline(stream,cs,'|')||!std::getline(stream,field,'|')||!std::getline(stream,value)||value.empty()||value.size()>16)continue;
+            if(!m_trainingCommands.PilotAircraft(cs))continue;
+            auto fp=FlightPlanSelect(cs.c_str());if(!fp.IsValid())continue;
+            auto cad=fp.GetControllerAssignedData();
+            const int n=std::atoi(value.c_str());
+            bool ok=false;
+            if(field=="ALT"&&n>=0&&n<=60000)ok=cad.SetClearedAltitude(n);
+            else if(field=="IAS"&&n>=0&&n<=400){if(cad.GetAssignedMach())cad.SetAssignedMach(0);ok=cad.SetAssignedSpeed(n);}
+            else if(field=="MACH"&&n>0&&n<100){if(cad.GetAssignedSpeed())cad.SetAssignedSpeed(0);ok=cad.SetAssignedMach(n);}
+            else if(field=="HDG"&&n>0&&n<=360)ok=cad.SetAssignedHeading(n);
+            else if(field=="DCT")ok=cad.SetDirectToPointName(value.c_str());
+            else if(field=="RATE"&&n>0&&n<=6000)ok=cad.SetAssignedRate(n);
+            else if(field=="SQ"&&value.size()==4)ok=cad.SetSquawk(value.c_str());
+            if(!ok)DisplayUserMessage("ZYZTools","TRAINING",(cs+": EuroScope declined "+field+" tag sync.").c_str(),true,true,false,false,false);
+        }
         RefreshPilotAircraftList();
         if(!trainingResult.empty()) DisplayUserMessage("ZYZTools","TRAINING",trainingResult.c_str(),true,true,false,false,false);
         if (m_conflict) {m_conflict->trainingVerified=m_trainingCommands.ConflictTelemetry(m_conflict->trainingAircraft);m_conflict->OnTimer(Counter);}

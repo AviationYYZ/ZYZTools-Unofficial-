@@ -1154,6 +1154,7 @@ guarded('training:instructor',async(event,action,value={})=>{
  if(action==='restore')return instructorClient.restore();
  if(action==='disconnect'){trainingCommandBridge.disable();return instructorClient.disconnect(value.forget===true);}
  if(action==='euroScopeSelection')return trainingCommandBridge.selection();
+ if(action==='situSync'){appPolicy?.assert('trainingInstructor');return trainingCommandBridge.situSync(value?.enabled);}
  if(action==='speedPresets')return trainingCommandBridge.speedPresets(value);
  if(action==='controlPresets')return trainingCommandBridge.controlPresets(value);
  if(action==='namedControlSlots')return trainingCommandBridge.namedControlSlots(value);
@@ -1174,7 +1175,16 @@ guarded('training:instructor',async(event,action,value={})=>{
   await dialog.showMessageBox(mainWindow,{type:'info',title:'Instructor EuroScope view ready',message:'Server address copied: '+s.address,detail:'In EuroScope disconnect any old session, choose the normal direct connection, leave Connect to VATSIM UNCHECKED, use dummy credentials and a unique instructor callsign. Paste '+s.address+' as Server (port 6809). Keep ZYZTools running. This joins the selected server’s traffic; it does not transfer simulation to your PC.'});return {...s,engineMode:'zyztools'};
  }
  if(action==='studentInvite'){const result=await instructorClient.action(value.slot,'studentInvite',value.epoch);require('electron').clipboard.writeText(result.invite);return {copied:true};}
- if(action==='action')return instructorClient.action(value.slot,value.action,value.epoch,value.payload);
+ if(action==='action'){
+  const binding=trainingCommandBridge.binding;
+  const result=await instructorClient.action(value.slot,value.action,value.epoch,value.payload);
+  if(value.action==='command'&&binding&&binding===trainingCommandBridge.binding&&binding.slot===value.slot){
+   const peers=[...trainingConnector.peers.values()].filter(p=>p.controller&&!p.socket.destroyed);
+   const peer=peers.find(p=>p.controller===result.instructorCallsign)||peers[0];
+   if(peer)trainingCommandBridge.syncAccepted(value.payload,value.payload.command.toUpperCase(),result,peer);
+  }
+  return result;
+ }
  throw Error('Unknown instructor action.');
 });
 guarded('conflict:load', async (_event, folder) => {

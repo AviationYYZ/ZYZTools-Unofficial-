@@ -12,6 +12,11 @@ function refreshRunwayChoices(){
 }
 $('instructorField_destination').addEventListener('input',refreshRunwayChoices);
 const message=text=>$('instructorMessage').textContent=text;
+ const sync=$('instructorSituSync');
+ if(sync){
+  api('situSync',{}).then(enabled=>{sync.checked=enabled===true;sync.disabled=false;}).catch(()=>{});
+  sync.onchange=async()=>{sync.disabled=true;try{sync.checked=await api('situSync',{enabled:sync.checked});}catch(e){sync.checked=!sync.checked;message(e.message);}finally{sync.disabled=false;}};
+ }
 const callsignOrder=new Intl.Collator('en',{numeric:true});
 const compare=(a,b)=>callsignOrder.compare(a.callsign,b.callsign);
 const selectedAircraft=()=>aircraft?.aircraft.find(a=>a.active&&a.callsign===$('instructorSelected').value);

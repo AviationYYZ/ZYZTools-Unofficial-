@@ -10,6 +10,7 @@ const engine=require('../src/engine.cjs');
 test('instructor edits persist across worker restarts without touching slot profiles',async()=>{
  const disk=new Map([['scenario.json',JSON.stringify(engine('training-demo.json'))]]);
  const memory={
+  existsSync:file=>disk.has(path.basename(file)),
   readFileSync:file=>disk.get(path.basename(file)),
   writeFileSync:(file,data)=>disk.set(path.basename(file),data),
   renameSync:(tmp,file)=>{disk.set(path.basename(file),disk.get(path.basename(tmp)));disk.delete(path.basename(tmp));}
@@ -44,4 +45,12 @@ test('instructor edits persist across worker restarts without touching slot prof
  const reopened=await (await start()).snapshot();
  assert.notEqual(reopened.sessionId,before.sessionId);
  assert.equal(reopened.speedRules.at(-1).knots,195);
+ const preset=(name,revision)=>InstructorHub.prototype.apply.call({manager},{slot:1,action:'speedRule',payload:{sessionId:before.sessionId,revision,preset:name}});
+ await preset('save',1);
+ const cleared=await InstructorHub.prototype.apply.call({manager},{slot:1,action:'speedRule',payload:{sessionId:before.sessionId,revision:1,index:result.speedRules.length-1,rule:null}});
+ assert.equal(cleared.speedRules.length,result.speedRules.length-1);
+ const restored=await preset('load',2);
+ assert.equal(restored.speedRules.at(-1).knots,195);
+ assert.equal(restored.speedRuleRevision,3);
+ await assert.rejects(preset('load',2),/changed/);
 });
