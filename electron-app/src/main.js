@@ -1154,6 +1154,23 @@ guarded('training:instructor',async(event,action,value={})=>{
  if(action==='restore')return instructorClient.restore();
  if(action==='disconnect'){trainingCommandBridge.disable();return instructorClient.disconnect(value.forget===true);}
  if(action==='euroScopeSelection')return trainingCommandBridge.selection();
+ if(action==='importPublished' || action==='exportPublished'){
+  appPolicy?.assert('trainingInstructor');
+  const filters=[{name:'Published waypoint speeds',extensions:['json']}];
+  const validate=require('./training-flight').importSpeedRules;
+  if(action==='importPublished'){
+   const pick=await dialog.showOpenDialog(mainWindow,{title:'Import published waypoint speeds',filters,properties:['openFile']});
+   if(pick.canceled)return null;
+   const file=pick.filePaths[0];
+   if(fs.statSync(file).size>4194304)throw Error('Speed file exceeds 4 MB.');
+   return validate(JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')));
+  }
+  const speedRules=validate(value.speedRules);
+  const pick=await dialog.showSaveDialog(mainWindow,{title:'Export published waypoint speeds',defaultPath:'Published-speeds.json',filters});
+  if(pick.canceled)return null;
+  fs.writeFileSync(pick.filePath,JSON.stringify({speedRules},null,2)+'\n');
+  return true;
+ }
  if(action==='situSync'){appPolicy?.assert('trainingInstructor');return trainingCommandBridge.situSync(value?.enabled);}
  if(action==='speedPresets')return trainingCommandBridge.speedPresets(value);
  if(action==='controlPresets')return trainingCommandBridge.controlPresets(value);

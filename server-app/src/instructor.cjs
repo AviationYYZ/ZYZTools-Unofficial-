@@ -89,7 +89,8 @@ class InstructorHub{
   if(v.action==='replay'&&p.op==='list')return new (engine('training-replay').Replay)(null,path.join(this.manager.dir(id),'Sweatbox Replays')).list();
   if(v.action==='replay')return this.manager.call(id,'instructor',{operation:'replay',sessionId:p.sessionId,payload:p});
   if(v.action==='speedProfile')return this.manager.speedProfile(id,p.profile,p.group);
-  if(v.action==='speedRule')return this.manager.call(id,'instructor',{operation:'speedRule',sessionId:p.sessionId,index:p.index,rule:p.rule,revision:p.revision,preset:p.preset});
+  if(v.action==='speedRule')return this.manager.call(id,'instructor',{operation:'speedRule',sessionId:p.sessionId,index:p.index,rule:p.rule,revision:p.revision,preset:p.preset,
+   ...(p.preset==='import'?{savedRules:engine('training-flight').importSpeedRules(p.speedRules)}:{})});
   if(v.action==='updateRate'){if(Object.keys(p).some(k=>k!=='hz'))throw Error('Invalid position update setting.');return this.manager.updateRate(id,p.hz);}
   if(v.action==='studentInvite')return {invite:await this.manager.call(id,'invite')};
   if(['command','amend','initialOwner'].includes(v.action)){

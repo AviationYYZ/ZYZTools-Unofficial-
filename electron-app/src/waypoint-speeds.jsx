@@ -47,6 +47,20 @@ function RuleDesk({mode,rules,revision,selected,fixes,save}){
   catch(e){tell(e.message);}finally{setPending(false);}
  }
  const stale=draft&&draft.revision!==revision;
+ async function transfer(importing){
+  setPending(true);tell('');
+  try{
+   const api=window.preferredCyyzPdc.trainingInstructor;
+   if(!importing){
+    if(await api('exportPublished',{speedRules:rules}))tell('Exported all '+rules.length+' restrictions to one JSON file.');
+    return;
+   }
+   const speedRules=await api('importPublished',{});
+   if(!speedRules||!window.confirm('Replace all '+rules.length+' scenario restrictions with '+speedRules.length+' imported restrictions? This applies live. The saved slot preset stays unchanged.'))return;
+   await save({preset:'import',revision,speedRules});
+   search('');tell('Imported '+speedRules.length+' restrictions. Use Save speed set to keep these as the slot preset.');
+  }catch(e){tell(e.message);}finally{setPending(false);}
+ }
  return <div className="speed-desk">
   <p><strong>{mode==='free'?'Realistic Free · active':'Fixed mode · rules inactive'}</strong> · {mode!=='free'&&'Choose Realistic Free in Aircraft speed profiles. '}Edits stay with this server’s scenario through resets and restarts. Manual instructions take priority.</p>
   {draft?<fieldset disabled={pending}>
@@ -70,10 +84,11 @@ function RuleDesk({mode,rules,revision,selected,fixes,save}){
    </div>
   </fieldset>:<>
    <div className="rule-search"><input type="search" aria-label="Search restrictions" value={query} placeholder="Find STAR, runway or waypoint" onChange={e=>search(e.target.value)}/>
-    <button className="primary" onClick={()=>open(-1)}>Add restriction</button></div>
+    <button className="primary" disabled={pending} onClick={()=>open(-1)}>Add restriction</button></div>
+   <div className="buttons"><button disabled={pending} onClick={()=>transfer(true)}>Import JSON</button><button disabled={pending||!rules.length} onClick={()=>transfer(false)}>Export JSON</button></div>
    <div className="buttons"><button disabled={pending||!rules.length} onClick={()=>preset('save')}>Save speed set · {rules.length}</button><button disabled={pending} onClick={()=>preset('load')}>Load saved speeds</button></div>
    <div className="rule-list">
-    {matches.map(({index,rule:r})=><button key={index} title={r.source} onClick={()=>open(index)}>
+    {matches.map(({index,rule:r})=><button disabled={pending} key={index} title={r.source} onClick={()=>open(index)}>
      <strong>{r.fix}</strong><span>{kinds[r.kind]} {r.knots} kt</span>
      <span>{r.procedure} · {r.airport}/{r.runway}</span><span>{categories[r.aircraftCategory||'all']}</span><span>Edit</span>
     </button>)}

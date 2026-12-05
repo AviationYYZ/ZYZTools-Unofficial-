@@ -472,3 +472,23 @@ function publishedIAS(a,rules,fixes,geometry,runways=[]){
  return target;
 }
 module.exports={machToTas,iasToTas,tasToIas,turnRate,turnRadius,turnError,turnMotion,turnLead,rolloutPosition,legHeading,guideDirect,guideRoute,guideApproach,initialVerticalGuidance,normalizeSpeedRules,publishedIAS,closingFlyBy};
+module.exports.importSpeedRules=function(input){
+ const rows=Array.isArray(input)?input:input?.speedRules;
+ if(!Array.isArray(rows)||!rows.length||rows.length>2000)throw Error('Expected 1–2,000 published speeds in a JSON array or speedRules list.');
+ const seen=new Set();
+ return rows.map((row,i)=>{
+  const clean=k=>typeof row?.[k]==='string'?row[k].trim().toUpperCase():'';
+  const airport=clean('airport'),procedure=clean('procedure'),runway=clean('runway'),fix=clean('fix');
+  const kind=clean('kind').toLowerCase(),knots=row?.knots,category=row?.aircraftCategory===undefined?'all':clean('aircraftCategory').toLowerCase();
+  const label='Rule '+(i+1)+' ('+[procedure,runway,fix].join(' ')+'): ';
+  if(!['jet','prop','all'].includes(category)||!Number.isInteger(knots)||! /^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(runway)||procedure.length>32)
+   throw Error(label+'check aircraft category, runway and whole knots IAS.');
+  for(const group of category==='all'?['jet','prop']:[category]){
+   const key=[airport,procedure,runway,fix,group].join('/');
+   if(seen.has(key))throw Error(label+'duplicate or overlapping restriction.');
+   seen.add(key);
+  }
+  try{return normalizeSpeedRules([{airport,procedure,runway,fix,kind,knots,...(category==='all'?{}:{aircraftCategory:category}),source:row.source??'Imported training restriction'}])[0];}
+  catch(e){throw Error(label+e.message);}
+ });
+};
