@@ -220,8 +220,8 @@ public:
   try{
    collect();auto previous=alerts;
    if(dirty||t-lastEarly>=10){readRunways();lastEarly=t;dirty=false;}
-   early=ca::scan(aircraft,config,runways,true);
-   alerts=ca::scan(aircraft,config,runways,false);
+   early=ca::scan(aircraft,config,runways,true,zones);
+   alerts=ca::scan(aircraft,config,runways,false,zones);
    std::set<std::string>valid;for(auto&a:aircraft)if(ca::eligible(a,config))valid.insert(a.id);
    for(auto i=early.begin();i!=early.end();)if(!valid.count(i->first)||!valid.count(i->second.other))i=early.erase(i);else ++i;
    for(auto&[id,v]:early)if(valid.count(id)&&valid.count(v.other)&&!alerts.count(id))alerts[id]=v;
@@ -254,9 +254,30 @@ public:
   if(s==ca::Stage::Urgent){*rgb=(GetTickCount64()/500)%2?RGB(255,255,255):RGB(255,80,100);*size=*size>0?*size*1.4:16;}
   if(code==MarkerItem){strcpy_s(text,16,s==ca::Stage::Early?"!":s==ca::Stage::Yellow?"o":"#");if(s==ca::Stage::Early)*size=*size>0?*size*1.3:15.6;}
  }
+ std::vector<ca::IgnoreZone> zones;
+ ca::IgnoreZone draft;
+ bool drawing=false;
+ void zoneCommand(std::string args){
+  std::istringstream in(args);int lo,hi;std::string extra;
+  if(args=="clear"){zones.clear();drawing=false;}
+  else if(args=="cancel")drawing=false;
+  else if(args=="undo"&&drawing&&!draft.vertices.empty())draft.vertices.pop_back();
+  else if(args=="remove"&&!zones.empty())zones.pop_back();
+  else if(args=="done"&&drawing){
+   double area=0;auto&v=draft.vertices;
+   for(size_t i=0;i<v.size();++i){auto a=v[i],b=v[(i+1)%v.size()];area+=a.x*b.y-a.y*b.x;}
+   if(v.size()<3||std::abs(area)<1e-6){message("Draw at least three corners enclosing an area.");return;}
+   zones.push_back(draft);drawing=false;
+  }else if((in>>lo>>hi)&&!(in>>extra)&&lo>=0&&lo<hi&&hi<=60000&&zones.size()<32){
+   draft={lo,hi,{}};drawing=true;
+  }else{message(".ca zone MIN_FT MAX_FT | undo | done | cancel | remove (last) | clear");return;}
+  message(drawing?"Left click corners, right click to finish. .ca zone cancel":"Active session CA ignore zones: "+std::to_string(zones.size()));
+  for(auto*s:screens)s->RequestRefresh();
+ }
  bool OnCompileCommand(const char*command){
   std::string cmd=safe(command);if(cmd!=".ca"&&cmd.rfind(".ca ",0)!=0)return false;
-  if(cmd==".ca off"){enabled=false;alerts.clear();early.clear();stopAudio();message("Conflict alerts disabled.");}
+  if(cmd==".ca zone"||cmd.rfind(".ca zone ",0)==0)zoneCommand(cmd.size()>9?cmd.substr(9):"");
+  else if(cmd==".ca off"){enabled=false;alerts.clear();early.clear();stopAudio();message("Conflict alerts disabled.");}
   else if(cmd==".ca on"){enabled=true;dirty=true;message("Conflict alerts enabled.");}
   else if(cmd==".ca mute"){muted=true;stopAudio();message("Conflict audio muted.");}
   else if(cmd==".ca unmute"){muted=false;message("Conflict audio enabled.");}

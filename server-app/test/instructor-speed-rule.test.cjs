@@ -53,4 +53,21 @@ test('instructor edits persist across worker restarts without touching slot prof
  assert.equal(restored.speedRules.at(-1).knots,195);
  assert.equal(restored.speedRuleRevision,3);
  await assert.rejects(preset('load',2),/changed/);
+ const upload=(speedRules,revision=3)=>InstructorHub.prototype.apply.call({manager},{slot:1,action:'speedRule',payload:{sessionId:before.sessionId,revision,preset:'import',speedRules}});
+ const sample={airport:'cyyz',procedure:'linng3',runway:'24l',fix:'bimpo',kind:'max',knots:210};
+ const prior=disk.get('scenario.json');
+ for(const invalid of [[],[sample,sample],[sample,{...sample,fix:'YOUTH',knots:401}],[{...sample,runway:'00'}]]){
+  await assert.rejects(upload(invalid));
+  assert.equal(disk.get('scenario.json'),prior);
+ }
+ const imported=await upload([sample,{...sample,runway:'24R'}]);
+ assert.equal(imported.speedRules.length,2);
+ assert.equal(imported.speedRules[0].fix,'BIMPO');
+ assert.equal(imported.speedRules[0].runway,'24L');
+ await assert.rejects(upload([sample]),/changed/);
+ const validate=engine('training-flight').importSpeedRules;
+ const bundle=validate(engine('training-speed-data').rules);
+ assert.equal(bundle.length,59);
+ assert.deepEqual(validate(JSON.parse(JSON.stringify({speedRules:bundle}))),bundle);
+ assert.deepEqual(structuredClone((await (await start()).snapshot()).speedRules),structuredClone(imported.speedRules));
 });

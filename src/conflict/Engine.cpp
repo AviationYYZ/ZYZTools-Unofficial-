@@ -140,7 +140,7 @@ double firstLoss(const Aircraft&a,const Aircraft&b,const Trajectory&ta,const Tra
  return 1e9;
 }
 Stage stageFor(double t,const Config&c){if(t<=c.urgent+1e-7)return Stage::Urgent;if(t<=c.red+1e-7)return Stage::Red;if(t<=c.yellow+1e-7)return Stage::Yellow;if(t<=c.horizon)return Stage::Early;return Stage::None;}
-std::map<std::string,Alert> scan(const std::vector<Aircraft>&all,const Config&c,const std::vector<Runway>&r,bool early){
+std::map<std::string,Alert> scan(const std::vector<Aircraft>&all,const Config&c,const std::vector<Runway>&r,bool early,const std::vector<IgnoreZone>& zones){
  std::vector<const Aircraft*> a;std::vector<Trajectory> paths;
  for(auto&x:all)if(eligible(x,c)){a.push_back(&x);paths.push_back(predict(x,(early?c.horizon:c.yellow)+1,true));}
  struct Bounds{double x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,z0=1e9,z1=-1e9;};
@@ -156,6 +156,7 @@ std::map<std::string,Alert> scan(const std::vector<Aircraft>&all,const Config&c,
   if(norm(a[i]->p-a[j]->p)>reach)continue;
   auto bi=bounds[i],bj=bounds[j];
   if(bi.x0-bj.x1>=maxWake||bj.x0-bi.x1>=maxWake||bi.y0-bj.y1>=maxWake||bj.y0-bi.y1>=maxWake||bi.z0-bj.z1>=c.vertical||bj.z0-bi.z1>=c.vertical)continue;
+  if(std::any_of(zones.begin(),zones.end(),[&](const IgnoreZone&z){return z.contains(*a[i])&&z.contains(*a[j]);}))continue;
   std::string reason;double t=firstLoss(*a[i],*a[j],paths[i],paths[j],c,r,reason);
   if(t>h+1e-7)continue;
   Stage stage=early?Stage::Early:stageFor(t,c);

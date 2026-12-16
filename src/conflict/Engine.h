@@ -60,7 +60,20 @@ public:
 };
 Trajectory predict(const Aircraft&,double seconds,bool intent);
 double firstLoss(const Aircraft&,const Aircraft&,const Trajectory&,const Trajectory&,const Config&,const std::vector<Runway>&,std::string& reason);
-std::map<std::string,Alert> scan(const std::vector<Aircraft>&,const Config&,const std::vector<Runway>&,bool early);
+struct IgnoreZone {
+ int low=0,high=0;
+ std::vector<Vec> vertices;
+ bool contains(const Aircraft&a)const{
+  if(!(a.altitude>=low&&a.altitude<=high)||vertices.size()<3)return false;
+  bool inside=false;
+  for(size_t i=0,j=vertices.size()-1;i<vertices.size();j=i++){
+   auto p=vertices[i],q=vertices[j];
+   if((p.y>a.p.y)!=(q.y>a.p.y)&&a.p.x<p.x+(q.x-p.x)*(a.p.y-p.y)/(q.y-p.y))inside=!inside;
+  }
+  return inside;
+ }
+};
+std::map<std::string,Alert> scan(const std::vector<Aircraft>&,const Config&,const std::vector<Runway>&,bool early,const std::vector<IgnoreZone>& zones={});
 Stage stageFor(double seconds,const Config&);
 bool eligible(const Aircraft&,const Config&);
 }

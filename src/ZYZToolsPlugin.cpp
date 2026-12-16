@@ -6338,6 +6338,33 @@ public:
         }
         if (!m_plugin || Phase != REFRESH_PHASE_AFTER_LISTS)
             return;
+        if(auto* caModule=m_plugin->m_conflict.get();caModule&&(caModule->drawing||!caModule->zones.empty())){
+            const RECT area=GetRadarArea();
+            const int saved=SaveDC(hDC);
+            if(saved){
+                IntersectClipRect(hDC,area.left,area.top,area.right,area.bottom);
+                SelectObject(hDC,GetStockObject(DC_PEN));
+                SetBkMode(hDC,TRANSPARENT);
+                auto render=[&](const ca::IgnoreZone& zone,bool draft){
+                    auto color=draft?RGB(80,230,255):RGB(255,170,65);
+                    SetDCPenColor(hDC,color);SetTextColor(hDC,color);
+                    std::vector<POINT> path;
+                    for(auto v:zone.vertices){
+                        auto ll=ca::unproject(v);CPosition pos;pos.m_Latitude=ll.first;pos.m_Longitude=ll.second;
+                        auto pt=ConvertCoordFromPositionToPixel(pos);path.push_back(pt);
+                        if(draft){MoveToEx(hDC,pt.x-3,pt.y,nullptr);LineTo(hDC,pt.x+4,pt.y);}
+                    }
+                    if(path.size()>2)path.push_back(path.front());
+                    if(path.size()>1)Polyline(hDC,path.data(),int(path.size()));
+                    auto label=std::string(draft?"CA DRAW  Left: corner / Right: finish  ":"CA IGNORE ")+std::to_string(zone.low)+"-"+std::to_string(zone.high)+" ft";
+                    if(draft||!path.empty())TextOutA(hDC,draft?area.left+15:path.front().x,draft?area.bottom-45:path.front().y,label.c_str(),int(label.size()));
+                };
+                for(auto&z:caModule->zones)render(z,false);
+                if(caModule->drawing)render(caModule->draft,true);
+                RestoreDC(hDC,saved);
+            }
+            if(caModule->drawing){AddScreenObject(28761,"CAZONE",area,false,"Left: corner / right: finish");return;}
+        }
         m_plugin->EnsureRadarKeyHook();
         RefreshTheme();
         DrawTrainingPrediction(hDC);
@@ -6720,6 +6747,17 @@ public:
 
     void OnClickScreenObject(int ObjectType, const char *sObjectId, POINT Pt, RECT Area, int Button) override
     {
+        if(ObjectType==28761&&m_plugin&&m_plugin->m_conflict){
+            auto& mod=*m_plugin->m_conflict;
+            if(!mod.drawing)return;
+            if(Button==BUTTON_RIGHT)mod.zoneCommand("done");
+            else if(Button==BUTTON_LEFT&&mod.draft.vertices.size()<128){
+                auto pos=ConvertCoordFromPixelToPosition(Pt);
+                mod.draft.vertices.push_back(ca::project(pos.m_Latitude,pos.m_Longitude));
+                RequestRefresh();
+            }
+            return;
+        }
         if(m_plugin&&ObjectType==SCREEN_OBJECT_FIXWATCH_POINT&&Button==BUTTON_LEFT&&m_plugin->m_radarPick=="FIXPOINT"){
             std::string nearest;double best=48.0*48.0;
             for(const int type:{SECTOR_ELEMENT_FIX,SECTOR_ELEMENT_VOR,SECTOR_ELEMENT_NDB})

@@ -61,6 +61,7 @@ function markPlayback(){
 }
 setInterval(markPlayback,5000).unref();
 const tunnelCache=path.join(app.getPath('userData'),'managed-tunnel');
+const hostCodes=require('./student-codes').hosting(()=>[trainingTunnel.status().url,trainingMultiplayer.server&&trainingMultiplayer.token]);
 const trainingTunnel=new (require('./training-tunnel').TrainingTunnel)(tunnelCache,()=>trainingMultiplayer.server?trainingMultiplayer.status().url:null,{verify:()=>{
  const pinned=require('./training-tunnel-release.json'),source=app.isPackaged?path.join(process.resourcesPath,'tunnel/cloudflared.bin'):path.resolve(__dirname,'../../build/Tunnel/cloudflared.exe');
  if(!fs.existsSync(source))throw Error('Bundled tunnel helper missing. Reinstall this ZYZTools version.');const bytes=fs.readFileSync(source);if(crypto.createHash('sha256').update(bytes).digest('hex')!==pinned.sha256)throw Error('Bundled tunnel integrity check failed. Reinstall ZYZTools.');
@@ -1118,10 +1119,10 @@ guarded('training:multiplayer',async(_event,action,value)=>{
  if(localTraining.replay.tape?.live&&['hostStart','start','tunnelStart','inviteCopy'].includes(action))throw Error('Live traffic recordings are local playback only.');
  if(['inviteJoin','connectorStart'].includes(action))appPolicy?.assert('trainingStudent');
  if(['hostStart','start','tunnelStart','inviteCopy'].includes(action)){appPolicy?.assert('localTraining');appPolicy?.assert('trainingHost');}
- if(action==='inviteCopy'){const t=trainingTunnel.status();if(t.state!=='ready'||!trainingMultiplayer.server)throw Error('Wait for the internet tunnel to be ready.');require('electron').clipboard.writeText(require('./training-invite').makeInvite(t.url,trainingMultiplayer.token));return {copied:true};}
- if(action==='invitePaste')return {invite:require('electron').clipboard.readText()};
+ if(action==='inviteCopy'){const t=trainingTunnel.status();if(t.state!=='ready'||!trainingMultiplayer.server)throw Error('Wait for the internet tunnel to be ready.');require('electron').clipboard.writeText(await hostCodes.copy(t.url,trainingMultiplayer.token));return {copied:true};}
+ if(action==='invitePaste')return {invite:require('./training-directory').code(require('electron').clipboard.readText())};
  if(action==='copyConnectorAddress'){if(!trainingConnector.server)throw Error('Join the host first.');require('electron').clipboard.writeText(trainingConnector.host);return {copied:true};}
- if(action==='inviteJoin'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');const input=String(value?.invite||'').trim();return trainingConnector.start(/^https:\/\//i.test(input)?require('./training-invite').parseInvite(input):await require('./training-directory').resolveCode(input));}
+ if(action==='inviteJoin'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');const input=String(value?.invite||'').trim();return trainingConnector.start(await require('./training-directory').resolveCode(input));}
  if(action==='hostStart'){
   if(trainingConnector.server||trainingConnector.starting)throw Error('Stop the remote connector before hosting.');
   if(!localTraining.scenario.aircraft.length)throw Error('Import/create a scenario or Load demo before hosting.');
@@ -1136,7 +1137,7 @@ guarded('training:multiplayer',async(_event,action,value)=>{
  if(action==='tunnelCopy'){const s=trainingTunnel.status();if(s.state!=='ready'||!s.url)throw Error('Wait for the tunnel to connect.');require('electron').clipboard.writeText(s.url);return s;}
  if(action==='connectorStatus')return trainingConnector.status();
  if(action==='connectorStop'){trainingCommandBridge.disable();return trainingConnector.stop();}
- if(action==='connectorStart'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');return trainingConnector.start(value);}
+ if(action==='connectorStart'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');throw Error('Use the student join code.');}
  if(action==='status')return trainingMultiplayer.status();
  if(action==='stop'){trainingTunnel.stop();return trainingMultiplayer.stop();}
  if(action==='start'){
@@ -1191,7 +1192,7 @@ guarded('training:instructor',async(event,action,value={})=>{
   try{await trainingCommandBridge.bind(value.slot);}catch(e){trainingConnector.stop();trainingCommandBridge.disable();throw e;}require('electron').clipboard.writeText(s.address);
   await dialog.showMessageBox(mainWindow,{type:'info',title:'Instructor EuroScope view ready',message:'Server address copied: '+s.address,detail:'In EuroScope disconnect any old session, choose the normal direct connection, leave Connect to VATSIM UNCHECKED, use dummy credentials and a unique instructor callsign. Paste '+s.address+' as Server (port 6809). Keep ZYZTools running. This joins the selected server’s traffic; it does not transfer simulation to your PC.'});return {...s,engineMode:'zyztools'};
  }
- if(action==='studentInvite'){const result=await instructorClient.action(value.slot,'studentInvite',value.epoch);require('electron').clipboard.writeText(result.invite);return {copied:true};}
+ if(action==='studentInvite'){const code=await instructorClient.studentCode(value.slot,value.epoch);require('electron').clipboard.writeText(code);return {copied:true};}
  if(action==='action'){
   const binding=trainingCommandBridge.binding;
   const result=await instructorClient.action(value.slot,value.action,value.epoch,value.payload);
