@@ -6,6 +6,7 @@
 #include "Engine.h"
 #include "SituDraw.h"
 #include <fstream>
+#include <ctime>
 #include <sstream>
 #include <set>
 #include <regex>
@@ -201,6 +202,7 @@ public:
   auto command=L"play "+alias+L" from 0";auto err=mciSendStringW(command.c_str(),nullptr,0,nullptr);if(err)log("Audio play failed: "+std::to_string(err));
  }
  void OnTimer(int){
+  syncZones();
   WIN32_FILE_ATTRIBUTE_DATA file{};const auto control=(dir/"ZYZToolsConflict.ini").wstring();
   if(GetFileAttributesExW(control.c_str(),GetFileExInfoStandard,&file)&&CompareFileTime(&file.ftLastWriteTime,&settingsTime)!=0){settingsTime=file.ftLastWriteTime;loadConfig();}
   if(GetModuleHandleW(L"CZYZConflictAlert.dll")){alerts.clear();early.clear();stopAudio();draw::uninstall();status="Unload the standalone CZYZConflictAlert DLL to enable the united module.";writeSnapshot();return;}
@@ -220,8 +222,8 @@ public:
   try{
    collect();auto previous=alerts;
    if(dirty||t-lastEarly>=10){readRunways();lastEarly=t;dirty=false;}
-   early=ca::scan(aircraft,config,runways,true);
-   alerts=ca::scan(aircraft,config,runways,false);
+   early=ca::scan(aircraft,config,runways,true,zones);
+   alerts=ca::scan(aircraft,config,runways,false,zones);
    std::set<std::string>valid;for(auto&a:aircraft)if(ca::eligible(a,config))valid.insert(a.id);
    for(auto i=early.begin();i!=early.end();)if(!valid.count(i->first)||!valid.count(i->second.other))i=early.erase(i);else ++i;
    for(auto&[id,v]:early)if(valid.count(id)&&valid.count(v.other)&&!alerts.count(id))alerts[id]=v;
@@ -254,9 +256,68 @@ public:
   if(s==ca::Stage::Urgent){*rgb=(GetTickCount64()/500)%2?RGB(255,255,255):RGB(255,80,100);*size=*size>0?*size*1.4:16;}
   if(code==MarkerItem){strcpy_s(text,16,s==ca::Stage::Early?"!":s==ca::Stage::Yellow?"o":"#");if(s==ca::Stage::Early)*size=*size>0?*size*1.3:15.6;}
  }
+ std::vector<ca::IgnoreZone> zones;
+ void syncZones(){
+  std::ifstream f(dir/"CAZones.txt");
+  std::string line;
+  zones.clear();
+  while(std::getline(f,line)&&zones.size()<32){
+   std::istringstream in(line);ca::IgnoreZone z;int count;
+   if(!(in>>z.low>>z.high>>z.active>>z.invisible>>count)||count<3||count>128||z.low<0||z.high>60000||z.low>=z.high)continue;
+   z.vertices.resize(count);
+   for(auto&p:z.vertices)in>>p.x>>p.y;
+   if(in&&std::getline(in>>std::ws,z.name))zones.push_back(z);
+  }
+  auto path=dir/"CAZoneCommand.txt";
+  std::ifstream cmd(path);
+  if(!std::getline(cmd,line))return;
+  cmd.close();
+  if(!DeleteFileW(path.c_str()))return;
+  std::istringstream data(line);long long expiry;std::string action;
+  if(!(data>>expiry>>action)||expiry<std::time(nullptr))return;
+  if(action=="draw"){
+   int lo,hi;std::string name;
+   if(data>>lo>>hi&&std::getline(data>>std::ws,name)){
+    zoneCommand(std::to_string(lo)+" "+std::to_string(hi));
+    if(drawing)draft.name=name;
+   }
+  }else if(action=="cancel"||action=="done"||action=="undo")zoneCommand(action);
+ }
+ bool saveZones(){
+  auto tmp=dir/"CAZones.plugin.tmp";
+  std::ofstream out(tmp);out.precision(17);
+  for(auto&z:zones){
+   out<<z.low<<" "<<z.high<<" "<<z.active<<" "<<z.invisible<<" "<<z.vertices.size();
+   for(auto p:z.vertices)out<<" "<<p.x<<" "<<p.y;
+   out<<" "<<z.name<<"\n";
+  }
+  out.close();
+  return out&&MoveFileExW(tmp.c_str(),(dir/"CAZones.txt").c_str(),MOVEFILE_REPLACE_EXISTING);
+ }
+ ca::IgnoreZone draft;
+ bool drawing=false;
+ void zoneCommand(std::string args){
+  std::istringstream in(args);int lo,hi;std::string extra;
+  if(args=="clear"){zones.clear();drawing=false;}
+  else if(args=="cancel")drawing=false;
+  else if(args=="undo"&&drawing&&!draft.vertices.empty())draft.vertices.pop_back();
+  else if(args=="remove"&&!zones.empty())zones.pop_back();
+  else if(args=="done"&&drawing){
+   double area=0;auto&v=draft.vertices;
+   for(size_t i=0;i<v.size();++i){auto a=v[i],b=v[(i+1)%v.size()];area+=a.x*b.y-a.y*b.x;}
+   if(v.size()<3||std::abs(area)<1e-6){message("Draw at least three corners enclosing an area.");return;}
+   zones.push_back(draft);drawing=false;
+  }else if((in>>lo>>hi)&&!(in>>extra)&&lo>=0&&lo<hi&&hi<=60000&&zones.size()<32){
+   draft={lo,hi,{}};drawing=true;
+  }else{message(".ca zone MIN_FT MAX_FT | undo | done | cancel | remove (last) | clear");return;}
+  if((args=="done"||args=="clear"||args=="remove")&&!saveZones())message("Could not save CA zones.");
+  else message(drawing?"Left click corners, right click to finish. .ca zone cancel":"Saved CA zones: "+std::to_string(zones.size()));
+  for(auto*s:screens)s->RequestRefresh();
+ }
  bool OnCompileCommand(const char*command){
   std::string cmd=safe(command);if(cmd!=".ca"&&cmd.rfind(".ca ",0)!=0)return false;
-  if(cmd==".ca off"){enabled=false;alerts.clear();early.clear();stopAudio();message("Conflict alerts disabled.");}
+  if(cmd==".ca zone"||cmd.rfind(".ca zone ",0)==0)zoneCommand(cmd.size()>9?cmd.substr(9):"");
+  else if(cmd==".ca off"){enabled=false;alerts.clear();early.clear();stopAudio();message("Conflict alerts disabled.");}
   else if(cmd==".ca on"){enabled=true;dirty=true;message("Conflict alerts enabled.");}
   else if(cmd==".ca mute"){muted=true;stopAudio();message("Conflict audio muted.");}
   else if(cmd==".ca unmute"){muted=false;message("Conflict audio enabled.");}

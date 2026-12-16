@@ -1,6 +1,12 @@
 const assert=require('node:assert/strict'),{LocalTraining,geometry}=require('./src/local-training'),{expandRoute}=require('./src/training-routes'),{parseSector,parseEse,resolveScenario}=require('./src/training-sector'),f=require('./src/training-flight'),{rules}=require('./src/training-speed-data');
 const aircraft={callsign:'TEST101',type:'A320',lat:0,lon:0,altitude:10000,speed:180,speedBasis:'IAS',heading:90,route:'TURN NORTH',flightPlanRoute:'TURN NORTH',squawk:'2001',destination:'CYYZ'},base={format:'ZYZTools-training',version:1,name:'Synthetic flight tests',waypoints:[{name:'TURN',lat:0,lon:.05},{name:'NORTH',lat:.05,lon:.05}],aircraft:[aircraft]};
 const s=new LocalTraining();s.load(base);let began=false;
+{
+ const sim=new LocalTraining();sim.load({...base,aircraft:Array.from({length:12},(_,i)=>({...aircraft,callsign:'RATE'+i,squawk:'20'+String(i.toString(8)).padStart(2,'0')}))});
+ const rates=sim.aircraft.map(a=>a.rate);assert(new Set(rates).size>1);assert(rates.every(r=>r>=1800&&r<=2700));
+ sim.reset();assert.deepEqual(sim.aircraft.map(a=>a.rate),rates);
+ sim.command('RATE0','ALT 8000');sim.command('RATE0','RATE 1500');sim.tick(1);assert.equal(Math.round(sim.aircraft[0].verticalSpeed),-1500);
+}
 for(let i=0;i<2000;i++){s.tick(.1);const a=s.aircraft[0];if(!a)break;if(a.heading<85&&!began){began=true;assert(a.lon<.05,'Fly-by must begin before passing the fix');}if(a.remaining[0]==='NORTH'&&a.lat>.01)assert(Math.abs(a.lon-.05)<.025,'Outbound guidance must settle on the next leg');}
 assert(began);assert(!s.aircraft.length||s.aircraft[0].remaining.length<2);
 const delayed=new LocalTraining();delayed.load({...base,aircraft:[{...aircraft,spawnTime:90},{...aircraft,callsign:'TEST202',squawk:'2002',lat:.2,spawnTime:180}]});const wire=[];delayed.broadcast=line=>wire.push(line);delayed.tick(89.9);assert(delayed.aircraft.every(a=>!a.active));assert(!wire.length);delayed.tick(.1);assert(delayed.aircraft[0].active);assert(!delayed.aircraft.find(a=>a.callsign==='TEST202').active);assert(wire.some(l=>l.startsWith('$FPTEST101')));assert(!wire.some(l=>l.includes('TEST202')));delayed.tick(90);assert(delayed.aircraft.find(a=>a.callsign==='TEST202').active);assert(delayed.aircraft.find(a=>a.callsign==='TEST202').lat===.2);delayed.reset();assert(delayed.aircraft.every(a=>!a.active));

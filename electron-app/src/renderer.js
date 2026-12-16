@@ -876,6 +876,7 @@ function renderConflicts(result,populate){
     if($(id).type==='checkbox')$(id).checked=!!result.config[key];else $(id).value=result.config[key]??'';
   }
   const data=result.snapshot;
+  if(result.zones)window.renderCAZones(result.zones,value=>api.caZones(installFolder,value));
   $('conflictStatus').textContent=data.status;
   $('conflictAlerts').replaceChildren();
   for(const a of data.alerts||[]){

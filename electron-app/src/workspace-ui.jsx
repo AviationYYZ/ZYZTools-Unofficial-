@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {createPortal,flushSync} from 'react-dom';
 import catalog from './policy-catalog.json';
 import {LaunchButton,LaunchConfiguration} from './launch-ui.jsx';
+import {WaypointSpeeds} from './waypoint-speeds.jsx';
 
 const groups=[
  ['App settings',[['install','Install / Link'],['appearance','Appearance'],['advanced','Advanced']]],
@@ -213,6 +214,8 @@ function FixWatchDialog(){
 }
 window.ZYZPolicyCatalog=catalog;
 window.mountZYZWorkspace=()=>{
+ const speeds=document.getElementById('instructorWaypointSpeeds');
+ if(speeds)createRoot(speeds).render(<WaypointSpeeds host={speeds}/>);
  const gallery=document.getElementById('reactThemeGallery');if(gallery)createRoot(gallery).render(<ThemeGallery/>);
  const surfaces=[];
  function add(key,target,wrap=true){

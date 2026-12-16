@@ -12,6 +12,11 @@ function refreshRunwayChoices(){
 }
 $('instructorField_destination').addEventListener('input',refreshRunwayChoices);
 const message=text=>$('instructorMessage').textContent=text;
+ const sync=$('instructorSituSync');
+ if(sync){
+  api('situSync',{}).then(enabled=>{sync.checked=enabled===true;sync.disabled=false;}).catch(()=>{});
+  sync.onchange=async()=>{sync.disabled=true;try{sync.checked=await api('situSync',{enabled:sync.checked});}catch(e){sync.checked=!sync.checked;message(e.message);}finally{sync.disabled=false;}};
+ }
 const callsignOrder=new Intl.Collator('en',{numeric:true});
 const compare=(a,b)=>callsignOrder.compare(a.callsign,b.callsign);
 const selectedAircraft=()=>aircraft?.aircraft.find(a=>a.active&&a.callsign===$('instructorSelected').value);
@@ -83,6 +88,28 @@ function drawJournal(){
  }));
 }
 function draw(){
+ const current=state?.slots.find(s=>s.id===slot);
+ const replaySlot=slot;
+ window.showTrainingReplay?.('instructorReplay',aircraft||{sessionId:'slot-'+slot,listening:false},async payload=>{
+  if(busy||!connected||slot!==replaySlot||!current)throw Error('Wait for the selected slot.');
+  const result=await api('action',{slot:replaySlot,epoch:current.epoch,action:'replay',payload});
+  if(payload.op!=='list')await refresh();
+  return result;
+ });
+ const editor=document.getElementById('instructorWaypointSpeeds');
+ if(editor){
+  const id=slot,g=generation,session=aircraft?.sessionId;
+  editor.model={session,mode:current?.automaticSpeedMode,rules:aircraft?.speedRules,revision:aircraft?.speedRuleRevision,
+   selected:selectedAircraft(),fixes:aircraft?.fixes,save:async patch=>{
+    if(!connected||busy||id!==slot||g!==generation||session!==aircraft?.sessionId)throw Error('Wait for the active session to refresh.');
+    busy=true;generation++;
+    try{
+     const result=await api('action',{slot:id,epoch:current.epoch,action:'speedRule',payload:{sessionId:session,...patch}});
+     if(connected&&slot===id&&aircraft?.sessionId===session)aircraft=result;
+    }finally{busy=false;draw();}
+   }};
+  editor.dispatchEvent(new Event('refresh'));
+ }
  profileEditor.set(aircraft?.jetSpeedProfile||state?.slots.find(s=>s.id===slot)?.jetSpeedProfile,slot+'|'+(aircraft?.sessionId||''),state?.slots.find(s=>s.id===slot)?.aircraftSpeedProfiles,state?.slots.find(s=>s.id===slot)?.automaticSpeedMode);
  $('instructorControls').hidden=!connected;$('instructorPair').hidden=connected;$('instructorSlots').replaceChildren();
  if(!state||!connected)return;
@@ -101,6 +128,10 @@ function draw(){
  picker.value=choices.includes(wanted)?wanted:'';
  const target=selectedAircraft();$('instructorAircraftGuidance').textContent=target?[target.callsign,target.navigationNotice,(['published','restriction'].includes(target.speedMode)?target.speedNotice:target.speedMode==='mach'?'Assigned Mach '+target.targetMach:'Assigned IAS '+Math.round(target.targetIAS||0)),target.approachNotice,target.crossingNotice].filter(Boolean).join(' | '):'Select a spawned aircraft to enable controls.';
  $('instructorExportRoster').disabled=!aircraft?.aircraft.length;
+ if(target&&Number.isFinite(target.trueAirspeed)&&Number.isFinite(target.ias)){
+  const effect=Math.round(target.speed-target.trueAirspeed);
+  $('instructorAircraftGuidance').textContent+=' | IAS '+Math.round(target.ias)+' · TAS '+Math.round(target.trueAirspeed)+' · GS '+Math.round(target.speed)+' · Wind effect '+(effect>0?'+':'')+effect+' kt';
+ }
  drawRoster();
  drawMonitor(target);drawJournal();
  const can=live&&!!aircraft&&!!$('instructorSelected').value&&!busy;
@@ -111,7 +142,7 @@ async function refresh(){if(!connected||polling||busy)return;polling=true;let g=
 async function connect(restore=false){if(busy)return;busy=true;message('Connecting to instructor server…');try{const result=restore?await api('restore'):await api('connect',{pairing:$('instructorPairing').value,remember:$('instructorRemember').checked});if(restore&&!result.connected){message('No saved server. Enter the instructor pairing code.');return;}state=restore?result.state:result;connected=true;generation++;$('instructorPairing').value='';message('Instructor connected. Select a server, load a scenario and start it.');draw();}catch(e){message(e.message);}finally{busy=false;await refresh();}}
 async function action(action,payload,submittedDraft){if(busy||!connected||!state)return;const s=state.slots.find(s=>s.id===slot);if(!s)return;
  if(['upload','demo','reset','stop'].includes(action)&&s.state!=='stopped'&&!confirm(action==='upload'||action==='demo'?'Replace this slot’s scenario and disconnect its students?':'Apply '+action+' to this slot?'))return;
- const id=slot,g=generation;busy=true;draw();try{const result=await api(['upload','studentInvite'].includes(action)?action:'action',{slot:id,epoch:s.epoch,action,payload});if(g!==generation)return;if(result.canceled){message('Upload canceled.');return;}if(action==='command'&&submittedDraft!==undefined&&$('instructorCommand').value===submittedDraft){$('instructorCommand').value='';draftTarget=null;}if(action==='studentInvite')message('Pilot/student invite copied. Anyone with this link can control aircraft in a browser. Share only with trusted participants; never share the instructor pairing code.');else message(action==='upload'?'Scenario uploaded to server PC. Click Start paused when ready.':'Applied to '+s.name+'.');if(['upload','demo','reset','stop'].includes(action)){aircraft=null;editing=null;}}catch(e){if(g===generation)message(e.message);}finally{busy=false;await refresh();}}
+ const id=slot,g=generation;busy=true;draw();try{const result=await api(['upload','studentInvite'].includes(action)?action:'action',{slot:id,epoch:s.epoch,action,payload});if(g!==generation)return;if(result.canceled){message('Upload canceled.');return;}if(action==='command'&&submittedDraft!==undefined&&$('instructorCommand').value===submittedDraft){$('instructorCommand').value='';draftTarget=null;}if(action==='studentInvite')message('Student join code copied. Share only with trusted students.');else message(action==='upload'?'Scenario uploaded to server PC. Click Start paused when ready.':'Applied to '+s.name+'.');if(['upload','demo','reset','stop'].includes(action)){aircraft=null;editing=null;}}catch(e){if(g===generation)message(e.message);}finally{busy=false;await refresh();}}
 for(const [id,a]of [['instructorUpload','upload'],['instructorDemo','demo'],['instructorStart','start'],['instructorRun','run'],['instructorPause','pause'],['instructorReset','reset'],['instructorStop','stop'],['instructorStudentInvite','studentInvite']])$(id).onclick=()=>action(a);
  $('instructorUpdateRate').onchange=()=>action('updateRate',{hz:Number($('instructorUpdateRate').value)});
  $('instructorPrediction').onchange=async()=>{try{await api('prediction',{minutes:Number($('instructorPrediction').value)});message('ZYZTools prediction line updated for the selected training aircraft. Disable the external PTL to avoid duplicate lines.');}catch(e){message(e.message);}};

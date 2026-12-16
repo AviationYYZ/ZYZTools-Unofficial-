@@ -51,7 +51,17 @@ function guarded(channelName,handler){
 const localTraining=new (require('./local-training').LocalTraining)(channel.test?'127.0.0.1':'127.0.0.2',{liveWeather:process.env.ZYZTOOLS_CALM_WEATHER!=='1'});
 const trainingMultiplayer=new (require('./training-multiplayer').TrainingMultiplayer)(localTraining,channel.test?6811:6812);
 const trainingConnector=new (require('./training-fsd-tunnel').FsdConnector)(channel.test?'127.0.0.1':'127.0.0.2');
+localTraining.enableRecording(path.join(app.getPath('userData'),'Sweatbox Replays'));
+function markPlayback(){
+ const marker=path.join(localTraining.replay.folder,'playback.active');
+ try{
+  if(localTraining.replay.tape)fs.writeFileSync(marker,String(Math.floor(Date.now()/1000)));
+  else if(fs.existsSync(marker))fs.unlinkSync(marker);
+ }catch{}
+}
+setInterval(markPlayback,5000).unref();
 const tunnelCache=path.join(app.getPath('userData'),'managed-tunnel');
+const hostCodes=require('./student-codes').hosting(()=>[trainingTunnel.status().url,trainingMultiplayer.server&&trainingMultiplayer.token]);
 const trainingTunnel=new (require('./training-tunnel').TrainingTunnel)(tunnelCache,()=>trainingMultiplayer.server?trainingMultiplayer.status().url:null,{verify:()=>{
  const pinned=require('./training-tunnel-release.json'),source=app.isPackaged?path.join(process.resourcesPath,'tunnel/cloudflared.bin'):path.resolve(__dirname,'../../build/Tunnel/cloudflared.exe');
  if(!fs.existsSync(source))throw Error('Bundled tunnel helper missing. Reinstall this ZYZTools version.');const bytes=fs.readFileSync(source);if(crypto.createHash('sha256').update(bytes).digest('hex')!==pinned.sha256)throw Error('Bundled tunnel integrity check failed. Reinstall ZYZTools.');
@@ -1030,9 +1040,32 @@ guarded('discord:save', async (_event, folder, value) => {
 
 guarded("app:initialState", async () => {const status=await runtimeState();return {...getInitialState(status.blocked),runtime:status};});
 guarded('training:action',async(_event,action,value)=>{
+  if(action==='captureStatus'){
+   const dir=localTraining.replay.folder;
+   if(!fs.existsSync(path.join(dir,'live.enabled')))return 'Recording off';
+   const latest=fs.readdirSync(dir).filter(f=>/^\d{13}-live-\d+\.zyzr$/.test(f))
+    .reduce((time,f)=>Math.max(time,fs.statSync(path.join(dir,f)).mtimeMs),0);
+   return Date.now()-latest<15000?'Recording · receiving traffic':latest?'Last frame: '+new Date(latest).toLocaleString():'Waiting for EuroScope. Check the matching DLL is loaded and the scope is connected.';
+  }
+  if(action==='liveReplay'){
+   appPolicy?.assert('replay');appPolicy?.assert('replayCapture');
+   const dir=localTraining.replay.folder,flag=path.join(dir,'live.enabled');
+   if(value===true){fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(flag,'on');}
+   if(value===false)fs.rmSync(flag,{force:true});
+   return fs.existsSync(flag);
+  }
   if(['load','demo','start'].includes(action))appPolicy?.assert('localTraining');
   if(['routePreview','speedRules'].includes(action))appPolicy?.assert('scenarioBuilder');
   if(action==='status')return localTraining.status();
+  if(action==='replay'){
+   appPolicy?.assert('localTraining');
+   if(value.op==='open'&&String(value.id).includes('-live-')){
+    appPolicy?.assert('replayPlayback');
+    if(trainingMultiplayer.server||trainingMultiplayer.starting||trainingTunnel.status().running)throw Error('Stop shared hosting before opening local traffic recordings.');
+   }
+   if(value.sessionId!==localTraining.sessionId)throw Error('Session changed. Refresh first.');
+   const result=localTraining.replay.control(value);markPlayback();return result;
+  }
   if(action==='updateRate')return localTraining.updateRate(value);
   if(action==='speedProfile')return localTraining.speedProfile(value.profile,value.group);
   if(action==='load')return localTraining.load(prepareTraining(value));
@@ -1083,12 +1116,13 @@ guarded('training:sector',async(_event,choose=false)=>{
   const data=getTrainingSector();return {...data,navPointCount:data.navPoints?.length||0,airwayCount:data.airways?.length||0,procedureCount:data.procedures?.length||0,navPoints:undefined,airways:undefined,procedures:undefined};
 });
 guarded('training:multiplayer',async(_event,action,value)=>{
+ if(localTraining.replay.tape?.live&&['hostStart','start','tunnelStart','inviteCopy'].includes(action))throw Error('Live traffic recordings are local playback only.');
  if(['inviteJoin','connectorStart'].includes(action))appPolicy?.assert('trainingStudent');
  if(['hostStart','start','tunnelStart','inviteCopy'].includes(action)){appPolicy?.assert('localTraining');appPolicy?.assert('trainingHost');}
- if(action==='inviteCopy'){const t=trainingTunnel.status();if(t.state!=='ready'||!trainingMultiplayer.server)throw Error('Wait for the internet tunnel to be ready.');require('electron').clipboard.writeText(require('./training-invite').makeInvite(t.url,trainingMultiplayer.token));return {copied:true};}
- if(action==='invitePaste')return {invite:require('electron').clipboard.readText()};
+ if(action==='inviteCopy'){const t=trainingTunnel.status();if(t.state!=='ready'||!trainingMultiplayer.server)throw Error('Wait for the internet tunnel to be ready.');require('electron').clipboard.writeText(await hostCodes.copy(t.url,trainingMultiplayer.token));return {copied:true};}
+ if(action==='invitePaste')return {invite:require('./training-directory').code(require('electron').clipboard.readText())};
  if(action==='copyConnectorAddress'){if(!trainingConnector.server)throw Error('Join the host first.');require('electron').clipboard.writeText(trainingConnector.host);return {copied:true};}
- if(action==='inviteJoin'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');const input=String(value?.invite||'').trim();return trainingConnector.start(/^https:\/\//i.test(input)?require('./training-invite').parseInvite(input):await require('./training-directory').resolveCode(input));}
+ if(action==='inviteJoin'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');const input=String(value?.invite||'').trim();return trainingConnector.start(await require('./training-directory').resolveCode(input));}
  if(action==='hostStart'){
   if(trainingConnector.server||trainingConnector.starting)throw Error('Stop the remote connector before hosting.');
   if(!localTraining.scenario.aircraft.length)throw Error('Import/create a scenario or Load demo before hosting.');
@@ -1103,7 +1137,7 @@ guarded('training:multiplayer',async(_event,action,value)=>{
  if(action==='tunnelCopy'){const s=trainingTunnel.status();if(s.state!=='ready'||!s.url)throw Error('Wait for the tunnel to connect.');require('electron').clipboard.writeText(s.url);return s;}
  if(action==='connectorStatus')return trainingConnector.status();
  if(action==='connectorStop'){trainingCommandBridge.disable();return trainingConnector.stop();}
- if(action==='connectorStart'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');return trainingConnector.start(value);}
+ if(action==='connectorStart'){if(localTraining.server)throw Error('Stop your local training server before joining a remote host.');throw Error('Use the student join code.');}
  if(action==='status')return trainingMultiplayer.status();
  if(action==='stop'){trainingTunnel.stop();return trainingMultiplayer.stop();}
  if(action==='start'){
@@ -1121,6 +1155,24 @@ guarded('training:instructor',async(event,action,value={})=>{
  if(action==='restore')return instructorClient.restore();
  if(action==='disconnect'){trainingCommandBridge.disable();return instructorClient.disconnect(value.forget===true);}
  if(action==='euroScopeSelection')return trainingCommandBridge.selection();
+ if(action==='importPublished' || action==='exportPublished'){
+  appPolicy?.assert('trainingInstructor');
+  const filters=[{name:'Published waypoint speeds',extensions:['json']}];
+  const validate=require('./training-flight').importSpeedRules;
+  if(action==='importPublished'){
+   const pick=await dialog.showOpenDialog(mainWindow,{title:'Import published waypoint speeds',filters,properties:['openFile']});
+   if(pick.canceled)return null;
+   const file=pick.filePaths[0];
+   if(fs.statSync(file).size>4194304)throw Error('Speed file exceeds 4 MB.');
+   return validate(JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')));
+  }
+  const speedRules=validate(value.speedRules);
+  const pick=await dialog.showSaveDialog(mainWindow,{title:'Export published waypoint speeds',defaultPath:'Published-speeds.json',filters});
+  if(pick.canceled)return null;
+  fs.writeFileSync(pick.filePath,JSON.stringify({speedRules},null,2)+'\n');
+  return true;
+ }
+ if(action==='situSync'){appPolicy?.assert('trainingInstructor');return trainingCommandBridge.situSync(value?.enabled);}
  if(action==='speedPresets')return trainingCommandBridge.speedPresets(value);
  if(action==='controlPresets')return trainingCommandBridge.controlPresets(value);
  if(action==='namedControlSlots')return trainingCommandBridge.namedControlSlots(value);
@@ -1140,15 +1192,30 @@ guarded('training:instructor',async(event,action,value={})=>{
   try{await trainingCommandBridge.bind(value.slot);}catch(e){trainingConnector.stop();trainingCommandBridge.disable();throw e;}require('electron').clipboard.writeText(s.address);
   await dialog.showMessageBox(mainWindow,{type:'info',title:'Instructor EuroScope view ready',message:'Server address copied: '+s.address,detail:'In EuroScope disconnect any old session, choose the normal direct connection, leave Connect to VATSIM UNCHECKED, use dummy credentials and a unique instructor callsign. Paste '+s.address+' as Server (port 6809). Keep ZYZTools running. This joins the selected server’s traffic; it does not transfer simulation to your PC.'});return {...s,engineMode:'zyztools'};
  }
- if(action==='studentInvite'){const result=await instructorClient.action(value.slot,'studentInvite',value.epoch);require('electron').clipboard.writeText(result.invite);return {copied:true};}
- if(action==='action')return instructorClient.action(value.slot,value.action,value.epoch,value.payload);
+ if(action==='studentInvite'){const code=await instructorClient.studentCode(value.slot,value.epoch);require('electron').clipboard.writeText(code);return {copied:true};}
+ if(action==='action'){
+  const binding=trainingCommandBridge.binding;
+  const result=await instructorClient.action(value.slot,value.action,value.epoch,value.payload);
+  if(value.action==='command'&&binding&&binding===trainingCommandBridge.binding&&binding.slot===value.slot){
+   const peers=[...trainingConnector.peers.values()].filter(p=>p.controller&&!p.socket.destroyed);
+   const peer=peers.find(p=>p.controller===result.instructorCallsign)||peers[0];
+   if(peer)trainingCommandBridge.syncAccepted(value.payload,value.payload.command.toUpperCase(),result,peer);
+  }
+  return result;
+ }
  throw Error('Unknown instructor action.');
+});
+guarded('conflict:zones',async (_event,folder,value)=>{
+  appPolicy?.assert('conflictSettings');
+  const target=installDestination(folder);
+  assertDestination(target,readJsonIfExists(configPathForInstall(target)));
+  return require('./ca-zones')(target,value);
 });
 guarded('conflict:load', async (_event, folder) => {
   const target=installDestination(folder);
   assertDestination(target, readJsonIfExists(configPathForInstall(target)));
   const settings=require('./conflict-settings');
-  return {config:settings.load(target),snapshot:settings.snapshot(target)};
+  return {config:settings.load(target),snapshot:settings.snapshot(target),zones:require('./ca-zones')(target)};
 });
 guarded('conflict:save', async (_event, folder, config) => {
   appPolicy?.assert('conflictSettings');
@@ -1463,7 +1530,7 @@ guarded("config:saveInstalled", async (_event, installFolder, config) => {
 });
 
 guarded("plugin:install", async (_event, parentFolder, config) => {
-  if((await dllGuard.check(installDestination(parentFolder),true)).running)throw Error('Close EuroScope before installing the plugin DLL.');
+  await dllGuard.assertInstallable(installDestination(parentFolder));
   const result=installEuroScopePayload(parentFolder,config);runtimeFolder=result.destination;return result;
 });
 

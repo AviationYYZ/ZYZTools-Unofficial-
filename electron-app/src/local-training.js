@@ -58,11 +58,46 @@ function flightPlan(a,recipient='*A'){
 class LocalTraining{
  constructor(host='127.0.0.1',{liveWeather=false}={}){if(!['127.0.0.1','127.0.0.2'].includes(host))throw Error('Only fixed loopback addresses are supported.');this.host=host;this.liveWeather=liveWeather;this.scenario=normalize({format:'ZYZTools-training',version:1,name:'New scenario',waypoints:[],aircraft:[]});this.clients=new Set();this.aircraft=[];this.running=false;this.elapsed=0;this.scale=1;this.reset();}
  load(raw){if(this.server||this.starting)throw Error('Stop the local server before editing or loading a scenario.');this.scenario=normalize(raw);this.reset();return this.status();}
+ editSpeedRule({sessionId,revision,index,rule,savedRules},persist){
+  if(this.replay?.tape)throw Error('Exit replay first.');
+  if(sessionId!==this.sessionId||revision!==this.speedRuleRevision)throw Error('The session or restrictions changed. Reload the rule before editing.');
+  const rows=this.scenario.speedRules.slice();
+  if(savedRules!==undefined)rows.splice(0,rows.length,...flight.normalizeSpeedRules(savedRules));
+  else if(!Number.isInteger(index)||index< -1||index>=rows.length)throw Error('Choose a valid speed rule.');
+  else if(rule===null&&index>=0)rows.splice(index,1);
+  else{
+   const {airport,procedure,runway,fix,kind,knots,aircraftCategory}=rule||{};
+   if(![airport,procedure,runway,fix].every(x=>typeof x==='string')||!Number.isInteger(knots)||!['jet','prop','all'].includes(aircraftCategory)||! /^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(runway)||procedure.length>32)throw Error('Check airport, procedure, runway, aircraft and whole knots IAS.');
+   const [next]=flight.normalizeSpeedRules([{airport,procedure,runway,fix,kind,knots,...(aircraftCategory==='all'?{}:{aircraftCategory}),source:'Instructor · training override'}]);
+   if(rows.some((r,i)=>i!==index&&r.airport===airport&&r.procedure===procedure&&r.runway===runway&&r.fix===fix&&(!r.aircraftCategory||!next.aircraftCategory||r.aircraftCategory===aircraftCategory)))throw Error('An overlapping restriction exists for this fix. Edit it instead.');
+   if(index<0)rows.push(next);else rows[index]=next;
+  }
+  const verified=flight.normalizeSpeedRules(rows);
+  persist(verified);
+  this.scenario.speedRules=verified;
+  this.speedRuleRevision++;
+  for(const a of this.aircraft)if(a.speedMode==='published'&&a.automaticSpeedMode==='free'){
+   a.targetIAS=flight.publishedIAS(a,verified,this.runtimeWaypoints,geometry,this.scenario.runways);
+  }
+ }
  reset(){
+  if(this.replay?.tape){this.running=false;this.replay.seek(0);return this.status();}
+  this.replay?.finish();
+  this.speedRuleRevision=0;
   this.scenario.automaticSpeedMode=this.automaticSpeedMode||'fixed';
   for(const a of this.aircraft||[])if(a.active)this.broadcast(deletion(a));
   this.running=false;this.elapsed=0;this.runtimeWaypoints=structuredClone(this.scenario.waypoints);this.sessionId=crypto.randomUUID();this.aircraft=this.scenario.aircraft.map(a=>{const ias=a.speedBasis==='IAS'?a.speed:flight.tasToIas(a.speed,a.altitude),speed=a.speedBasis==='IAS'?flight.iasToTas(a.speed,a.altitude):a.speed,remaining=a.route.split(' ').filter(Boolean);const start=remaining.indexOf(a.spawnFix);return {...a,speed,ias,baseIAS:ias,targetIAS:ias,speedMode:a.publishedSpeeds?'published':'assigned',paused:false,approachState:'off',legStart:{lat:a.lat,lon:a.lon},assignedSquawk:a.squawk,trackingController:'',scratchpad:a.scratchpad||'',active:a.spawnTime===0,identUntil:0,identActive:false,targetAltitude:a.altitude,targetSpeed:speed,targetHeading:a.heading,turnDirection:0,passedFixes:start>=0?remaining.slice(0,start):[],remaining:start>=0?remaining.slice(start):remaining,navigation:a.route?'route':'heading'};});
   for(const a of this.aircraft){
+   // Older generators explicitly write 2250 as the default. Vary that
+   // baseline once per aircraft, without modifying the saved scenario.
+   const seed=crypto.createHash('sha256').update(this.scenario.name+'|'+a.callsign).digest().readUInt32BE(0);
+   a.responseFactor=.94+((seed>>>12)%121)/1000;
+   if(a.rate===2250||a.rate===2500){
+    const group=jetProfiles.select(a,{prop:true,highProp:true},require('./training-performance').isJet(a));
+    const [low,high]=group==='prop'?[500,1100]:group==='highProp'?[1100,1900]:[1800,2700];
+    a.verticalFactor=.86+(seed%281)/1000;
+    a.rate=low+50*(seed%((high-low)/50+1));
+   }
    a.jetSpeedProfile=this.scenario.jetSpeedProfile;
    a.aircraftSpeedProfiles=this.scenario.aircraftSpeedProfiles;
    a.automaticSpeedMode=this.automaticSpeedMode||'fixed';
@@ -72,9 +107,23 @@ class LocalTraining{
    if(a.active)this.announce(a);
   }return this.status();
  }
- status(){const p=weather.usable(this.weatherData),label=[p?.metar&&(this.weatherData.metarFresh?'METAR':'cached METAR'),p?.aloft.length&&(this.weatherData.upperFresh?'upper winds':'cached upper winds')].filter(Boolean).join(' + ');return {weatherLabel:this.weatherTimer?'CYYZ weather: '+(label||'standard atmosphere / calm winds'):'',positionUpdateHz:this.scenario.positionUpdateHz,magneticVariationWest:this.scenario.magneticVariationWest,sessionId:this.sessionId,listening:!!this.server,host:this.host,port:this.port||6809,running:this.running,elapsed:this.elapsed,scale:this.scale,sockets:this.clients.size,clients:[...this.clients].filter(c=>c.callsign).length,lastEvent:this.lastEvent||'No local connection received yet.',scenario:this.scenario,aircraft:this.aircraft.map(({wind,...a})=>({...a,trueAirspeed:a.speed,speed:a.groundSpeed??a.speed,magneticHeading:wrap(a.heading+this.scenario.magneticVariationWest),targetMagneticHeading:wrap(a.targetHeading+this.scenario.magneticVariationWest)})),error:this.error||''};}
+ status(){const p=weather.usable(this.weatherData),label=[p?.metar&&(this.weatherData.metarFresh?'METAR':'cached METAR'),p?.aloft.length&&(this.weatherData.upperFresh?'upper winds':'cached upper winds')].filter(Boolean).join(' + ');return {replay:this.replay?.status(),weatherLabel:this.weatherTimer?'CYYZ weather: '+(label||'standard atmosphere / calm winds'):'',positionUpdateHz:this.scenario.positionUpdateHz,magneticVariationWest:this.scenario.magneticVariationWest,sessionId:this.sessionId,listening:!!this.server,host:this.host,port:this.port||6809,running:this.running,elapsed:this.elapsed,scale:this.scale,sockets:this.clients.size,clients:[...this.clients].filter(c=>c.callsign).length,lastEvent:this.lastEvent||'No local connection received yet.',scenario:this.scenario,aircraft:this.aircraft.map(({wind,...a})=>({...a,trueAirspeed:a.speed,speed:a.groundSpeed??a.speed,magneticHeading:wrap(a.heading+this.scenario.magneticVariationWest),targetMagneticHeading:wrap(a.targetHeading+this.scenario.magneticVariationWest)})),error:this.error||''};}
  write(c,line){if(!c.socket.destroyed){if(c.socket.writableLength>1024*1024){c.socket.destroy();return;}c.socket.write(line+'\r\n');}}
  broadcast(line){for(const c of this.clients)if(c.callsign)this.write(c,line);}
+ enableRecording(folder){this.replay=new (require('./training-replay').Replay)(this,folder);}
+ replaceTraffic(rows,force){
+  const prior=new Map(this.aircraft.filter(a=>a.active).map(a=>[a.callsign,a]));
+  const names=new Set(rows.filter(a=>a.active).map(a=>a.callsign));
+  for(const [name,a] of prior)if(force||!names.has(name))this.broadcast(deletion(a));
+  this.aircraft=rows;
+  for(const a of rows)if(a.active){
+   const prev=prior.get(a.callsign);
+   if(force||!prev)this.announce(a);
+   else if(['trackingController','handoffPacket','scratchpad','clearedAltitude','assignedSquawk','arrivalRunway','flightPlanRoute','type','remarks'].some(k=>prev[k]!==a[k])){
+    this.broadcast(deletion(prev));this.announce(a);
+   }else this.broadcast(position(a));
+  }
+ }
  broadcastAll(){for(const a of this.aircraft)if(a.active){a.identActive=this.elapsed<a.identUntil;this.broadcast(position(a));}}
  announce(a,c,withPosition=true){this.initialOwner(a);const send=line=>c?this.write(c,line):this.broadcast(line);if(withPosition)send(position(a));send(flightPlan(a,c?.callsign||'*A'));for(const peer of c?[c]:this.clients)if(peer.callsign){this.write(peer,'$CQSERVER:'+peer.callsign+':BC:'+a.callsign+':'+a.assignedSquawk);if(a.clearedAltitude!==undefined)this.write(peer,'$CQSERVER:'+peer.callsign+':TA:'+a.callsign+':'+a.clearedAltitude);if(a.scratchpad)this.write(peer,'$CQSERVER:'+peer.callsign+':SC:'+a.callsign+':'+a.scratchpad);if(a.trackingController)this.write(peer,'$CQ'+a.trackingController+':'+peer.callsign+':IT:'+a.callsign);if(a.handoffPacket)this.write(peer,a.handoffPacket);}}
  receive(c,line){
@@ -89,6 +138,13 @@ class LocalTraining{
   if(line.startsWith('$CR')||line.startsWith('$CQ')){const f=line.slice(3).split(':');if(f[0]===c.callsign&&['CAPS','RN','RV','ATIS'].includes(f[2])){for(const peer of this.clients)if(peer!==c&&peer.callsign===f[1])this.write(peer,line);return;}}
   if(line.startsWith('$PI')){const f=line.slice(3).split(':');this.write(c,'$POSERVER:'+c.callsign+':'+(f.slice(2).join(':')||'0'));}
   try{
+   if(this.replay?.tape){
+    const f=line.slice(3).split(':');
+    if(line.startsWith('$CQ')&&f[2]==='FP'){
+     const a=this.aircraft.find(a=>a.callsign===f[3]);if(a)this.announce(a,c);
+    }
+    return;
+   }
    if(require('./training-coordination').coordinate(this,c,line))return;
    if(line.startsWith('$AM')){
     const f=line.slice(3).split(':');if(f[0]!==c.callsign||f.length!==18)throw Error('Invalid local flight-plan amendment.');
@@ -135,13 +191,13 @@ class LocalTraining{
  }
  updateRate(value){const hz=positionRate(value);if(hz===this.scenario.positionUpdateHz)return this.status();this.scenario={...this.scenario,positionUpdateHz:hz};this.publishElapsed=0;return this.status();}
  setAutomaticSpeedMode(value){this.automaticSpeedMode=jetProfiles.mode(value);this.scenario.automaticSpeedMode=value;for(const a of this.aircraft){a.automaticSpeedMode=value;if(a.speedMode==='published')a.targetIAS=flight.publishedIAS(a,this.scenario.speedRules,this.runtimeWaypoints||this.scenario.waypoints,geometry,this.scenario.runways);}return this.status();}
- speedProfile(profile,group='jet'){if(group==='mode')return this.setAutomaticSpeedMode(profile);const normalized=jetProfiles.normalizeGroup(group,profile);const profiles={...this.scenario.aircraftSpeedProfiles};if(group==='jet')this.scenario.jetSpeedProfile=normalized;else if(normalized)profiles[group]=normalized;else delete profiles[group];this.scenario.aircraftSpeedProfiles=profiles;for(const a of this.aircraft){a.jetSpeedProfile=this.scenario.jetSpeedProfile;a.aircraftSpeedProfiles=profiles;if(a.speedMode==='published')a.targetIAS=flight.publishedIAS(a,this.scenario.speedRules,this.runtimeWaypoints||this.scenario.waypoints,geometry,this.scenario.runways);}return this.status();}
- initialOwner(a){if(this.scenario.initialOwnership!=='instructor'||!a.active||a.initialOwnershipAssigned||!this.instructorCallsign||![...this.clients].some(c=>c.callsign===this.instructorCallsign&&!c.socket.destroyed))return; a.initialOwnershipAssigned=true;if(!a.trackingController)a.trackingController=this.instructorCallsign;}
- registerInstructor(callsign){if(this.scenario.initialOwnership!=='instructor')throw Error('This scenario does not request instructor ownership.');const present=cs=>[...this.clients].some(c=>c.callsign===cs&&!c.socket.destroyed);if(!/^[A-Z0-9_]{2,16}$/.test(callsign)||!present(callsign))throw Error('Connect instructor EuroScope before assigning ownership.');if(this.instructorCallsign&&this.instructorCallsign!==callsign&&present(this.instructorCallsign))throw Error('A different instructor is already registered.');this.instructorCallsign=callsign;for(const a of this.aircraft){const owner=a.trackingController;this.initialOwner(a);if(a.active&&a.trackingController!==owner)this.broadcast('$CQ'+a.trackingController+':*A:IT:'+a.callsign);}return this.status();}
- frame(seconds){if(this.running)this.tick(Math.min(1,seconds)*this.scale);const interval=1/this.scenario.positionUpdateHz;this.publishElapsed=(this.publishElapsed||0)+seconds;if(this.publishElapsed+1e-9>=interval){this.publishElapsed=Math.max(0,this.publishElapsed-Math.floor((this.publishElapsed+1e-9)/interval)*interval);this.broadcastAll();}}
- stop(){this.running=false;clearInterval(this.timer);clearInterval(this.weatherTimer);this.weatherTimer=null;this.weatherData=null;for(const c of this.clients){for(const a of this.aircraft)this.write(c,deletion(a));c.socket.destroy();}this.clients.clear();this.server?.close();this.server=null;return this.status();}
- run(){if(!this.server)throw Error('Start the local server first.');this.running=true;this.last=performance.now();return this.status();}
- pause(){this.running=false;return this.status();}
+ speedProfile(profile,group='jet'){if(this.replay?.tape)throw Error("Exit replay first.");if(group==='mode')return this.setAutomaticSpeedMode(profile);const normalized=jetProfiles.normalizeGroup(group,profile);const profiles={...this.scenario.aircraftSpeedProfiles};if(group==='jet')this.scenario.jetSpeedProfile=normalized;else if(normalized)profiles[group]=normalized;else delete profiles[group];this.scenario.aircraftSpeedProfiles=profiles;for(const a of this.aircraft){a.jetSpeedProfile=this.scenario.jetSpeedProfile;a.aircraftSpeedProfiles=profiles;if(a.speedMode==='published')a.targetIAS=flight.publishedIAS(a,this.scenario.speedRules,this.runtimeWaypoints||this.scenario.waypoints,geometry,this.scenario.runways);}return this.status();}
+ initialOwner(a){if(this.replay?.tape||this.scenario.initialOwnership!=='instructor'||!a.active||a.initialOwnershipAssigned||!this.instructorCallsign||![...this.clients].some(c=>c.callsign===this.instructorCallsign&&!c.socket.destroyed))return; a.initialOwnershipAssigned=true;if(!a.trackingController)a.trackingController=this.instructorCallsign;}
+ registerInstructor(callsign){if(this.replay?.tape)return;if(this.scenario.initialOwnership!=='instructor')throw Error('This scenario does not request instructor ownership.');const present=cs=>[...this.clients].some(c=>c.callsign===cs&&!c.socket.destroyed);if(!/^[A-Z0-9_]{2,16}$/.test(callsign)||!present(callsign))throw Error('Connect instructor EuroScope before assigning ownership.');if(this.instructorCallsign&&this.instructorCallsign!==callsign&&present(this.instructorCallsign))throw Error('A different instructor is already registered.');this.instructorCallsign=callsign;for(const a of this.aircraft){const owner=a.trackingController;this.initialOwner(a);if(a.active&&a.trackingController!==owner)this.broadcast('$CQ'+a.trackingController+':*A:IT:'+a.callsign);}return this.status();}
+ frame(seconds){if(this.replay?.tape)return this.replay.frame(seconds);if(this.running)this.tick(Math.min(1,seconds)*this.scale);this.replay?.record();const interval=1/this.scenario.positionUpdateHz;this.publishElapsed=(this.publishElapsed||0)+seconds;if(this.publishElapsed+1e-9>=interval){this.publishElapsed=Math.max(0,this.publishElapsed-Math.floor((this.publishElapsed+1e-9)/interval)*interval);this.broadcastAll();}}
+ stop(){this.replay?.finish();this.running=false;clearInterval(this.timer);clearInterval(this.weatherTimer);this.weatherTimer=null;this.weatherData=null;for(const c of this.clients){for(const a of this.aircraft)this.write(c,deletion(a));c.socket.destroy();}this.clients.clear();this.server?.close();this.server=null;return this.status();}
+ run(){if(!this.server)throw Error('Start the local server first.');if(this.replay?.tape&&this.elapsed>=this.replay.tape.duration)this.replay.seek(0);this.running=true;this.replay?.record(true);this.last=performance.now();return this.status();}
+ pause(){this.replay?.record(true);this.running=false;return this.status();}
  tick(seconds){for(let remaining=seconds;remaining>0;remaining-=0.25)this.step(Math.min(0.25,remaining));}
  step(dt){
   const before=this.elapsed,profile=weather.usable(this.weatherData);this.elapsed+=dt;
@@ -156,13 +212,23 @@ class LocalTraining{
    const w=a.wind=inArea?weather.sample(profile,a.altitude):null;
    const toTas=ias=>w?weather.iasToTas(ias,w):flight.iasToTas(ias,a.altitude),toIas=tas=>w?weather.tasToIas(tas,w):flight.tasToIas(tas,a.altitude);
    if(a.speedMode==='mach')a.targetIAS=toIas(w?a.targetMach*weather.sound(w.kelvin):flight.machToTas(a.targetMach,a.altitude));
-   if(a.speedMode==='published'||a.speedBasis==='IAS'||a.iasCommand){a.ias=approach(a.ias,a.targetIAS,2*step);a.speed=toTas(a.ias);a.targetSpeed=toTas(a.targetIAS);}else{a.speed=approach(a.speed,a.targetSpeed,2*step);a.ias=toIas(a.speed);}
+   if(a.speedMode==='published'||a.speedBasis==='IAS'||a.iasCommand){
+    // Keep indicated speed continuous through density and weather changes.
+    // Groundspeed can still change independently with the wind.
+    const nextIAS=require('./training-performance').nextIAS(a,a.ias??toIas(a.speed),a.targetIAS,step);
+    a.speed=toTas(nextIAS);a.ias=nextIAS;a.targetSpeed=toTas(a.targetIAS);
+   }else{a.speed=approach(a.speed,a.targetSpeed,2*step);a.ias=toIas(a.speed);}
    ({speed:a.groundSpeed,track:a.groundTrack}=weather.motion(a.heading,a.speed,w));
    if(a.navigation==='hold'&&a.hold)require('./training-hold').guide(a,step,geometry,move);
    if(a.navigation==='route'&&a.remaining.length&&!['localizer captured','glideslope captured'].includes(a.approachState))flight.guideRoute(a,fixes,geometry,move,this.scenario.runways.find(r=>r.airport===a.destination&&r.name===a.arrivalRunway));
    if(a.approachState!=='off')flight.guideApproach(a,this.scenario.runways,geometry);
    if(a.paused)continue;
-   const previousAltitude=a.altitude;a.altitude=approach(a.altitude,a.targetAltitude,(a.approachState==='glideslope captured'?a.approachRate:crossingRate??a.rate)/60*step);a.verticalSpeed=step>0?(a.altitude-previousAltitude)*60/step:0;
+   const previousAltitude=a.altitude,error=a.targetAltitude-a.altitude;
+   if(a.verticalFactor&&!a.manualRate&&crossingRate==null&&a.approachState!=='glideslope captured'){
+    const vs=require('./training-performance').verticalSpeed(a,step,toIas),change=vs*step/60;
+    a.altitude+=error===0?0:Math.sign(change)===Math.sign(error)&&Math.abs(change)>=Math.abs(error)?error:change;
+   }else a.altitude=approach(a.altitude,a.targetAltitude,(a.approachState==='glideslope captured'?a.approachRate:crossingRate??a.rate)/60*step);
+   a.verticalSpeed=step>0?(a.altitude-previousAltitude)*60/step:0;
    flight.turnMotion(a,step);
    ({speed:a.groundSpeed,track:a.groundTrack}=weather.motion(a.heading,a.speed,w));
    Object.assign(a,move(a,a.groundSpeed/3600*step,a.groundTrack));
@@ -172,6 +238,7 @@ class LocalTraining{
   if(finished.length)this.aircraft=this.aircraft.filter(a=>!finished.includes(a));
  }
  command(callsign,command){
+  if(this.replay?.tape)throw Error('Playback is read-only. Exit replay first.');
   const list=require('./training-commands').commands(command);
   if(list.length>1){
    if(list.some(item=>item.startsWith('RWY ')))throw Error('Runway diversion must be sent on its own.');
@@ -200,7 +267,7 @@ class LocalTraining{
    }
    a.revision=(a.revision||0)+1;return this.status();
   }
-  if(parts[0]==='IAS'&&parts[2]==='UNTIL'){restrictions.speed(a,Number(parts[1]),parts[3]);a.targetIAS=Number(parts[1]);a.revision=(a.revision||0)+1;return this.status();}
+  if(parts[0]==='IAS'&&parts[2]==='UNTIL'){restrictions.speed(a,Number(parts[1]),parts[3]);a.targetIAS=a.speedRestrictions.reduce((first,r)=>a.remaining.indexOf(r.fix)<a.remaining.indexOf(first.fix)?r:first).knots;a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='CROSS'){restrictions.cross(a,parts[1],Number(parts[3]));a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='RESTRICTIONS'){if(parts[1]==='SPEED'){restrictions.clearSpeed(a);a.targetIAS=flight.publishedIAS(a,this.scenario.speedRules,this.runtimeWaypoints||this.scenario.waypoints,geometry,this.scenario.runways);}else restrictions.clearCross(a);a.revision=(a.revision||0)+1;return this.status();}
   if(parts[0]==='IDENT'&&parts.length===1){a.revision=(a.revision||0)+1;a.identUntil=this.elapsed+18;a.identActive=true;return this.status();}if(parts.length!==2)throw Error('Use ALT, RATE, SPD, HDG/LHDG/RHDG, DCT, SQ, MODE, IDENT or ROUTE RESUME.');
@@ -262,6 +329,7 @@ class LocalTraining{
   return this.status();
  }
  amend(callsign,fields,preparedRoute){
+  if(this.replay?.tape)throw Error('Playback is read-only. Exit replay first.');
   const a=this.aircraft.find(a=>a.callsign===callsign&&a.active);if(!a)throw Error('Select an active simulated aircraft.');let candidate={...a,...fields},expanded,vectorsOnly=false;
   if(Object.hasOwn(fields,'flightPlanRoute')&&!Object.hasOwn(fields,'arrivalRunway'))candidate.arrivalRunway=assignedRunway(fields.flightPlanRoute,candidate.destination)||candidate.arrivalRunway;
   const runwayChanged=candidate.arrivalRunway!==a.arrivalRunway||candidate.destination!==a.destination;

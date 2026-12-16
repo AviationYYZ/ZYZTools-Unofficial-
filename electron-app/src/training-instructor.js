@@ -13,6 +13,7 @@ class InstructorClient{
  async restore(){if(!fs.existsSync(this.file))return {connected:false,remembered:false};if(!this.storage?.isEncryptionAvailable())throw Error('Windows-encrypted storage is unavailable.');let pair;try{pair=invite(JSON.parse(this.storage.decryptString(fs.readFileSync(this.file))));}catch{throw Error('Saved pairing cannot be read. Forget it and pair again.');}const state=await this.transport(pair,'/api/instructor/status');if(state.service!=='ZYZTools Instructor'||state.role!=='instructor')throw Error('The server no longer accepts this pairing.');this.pair=pair;return {connected:true,remembered:true,state};}
  status(){return {connected:!!this.pair,remembered:fs.existsSync(this.file)};}
  async call(route,value){if(!this.pair)throw Error('Pair with your server PC first.');return this.transport(this.pair,route,value);}
+ async studentCode(slot,epoch){return require('./student-codes').selected(await this.state(),slot,epoch);}
  async state(){return this.call('/api/instructor/status');}
  async aircraft(slot){if(![1,2,3,4,5,6].includes(slot))throw Error('Choose a server.');return this.call('/api/instructor/aircraft/'+slot);}
  async action(slot,action,epoch,payload){return this.call('/api/instructor/action',{requestId:crypto.randomUUID(),slot,action,epoch,payload});}

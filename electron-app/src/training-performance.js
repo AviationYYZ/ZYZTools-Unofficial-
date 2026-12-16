@@ -22,7 +22,47 @@ function profile(a,phase,tasToIas){
  const prop=/^(DH8|DHC|AT4|AT7|SF34|BE|B190|PC12|C208|P180)/.test(a.type),slow=rows[0].ias[2];
  const heavy=['H','J'].includes(a.wake)||/^(A33|A34|A35|A38|B74|B76|B77|B78|MD11|DC10|A124)/.test(a.type);
  const finalIAS=a.finalApproachIAS||(slow>0&&slow<140?Math.max(60,Math.min(110,Math.round(slow*.8/5)*5)):prop?120:heavy?150:140);
- return {ias,rod:low.rod+(high.rod-low.rod)*fraction,finalIAS,source:'EuroScope '+a.type+' '+phase};
+ return {ias,roc:low.roc+(high.roc-low.roc)*fraction,rod:low.rod+(high.rod-low.rod)*fraction,finalIAS,source:'EuroScope '+a.type+' '+phase};
 }
 function isJet(a){if(a.category==='prop')return false;return a.category==='jet'||/^(?:A[23]\d\d|B[37][A-Z0-9]{2}|B3[89]M|E1[789][A-Z0-9]|E[279][A-Z0-9]{2}|CRJ|C(?:25|5|6|7)|GLF|CL[36]|LJ|FA[1256789]|F[12789]0|MD[18]|DC[89]|HDJT|SF50|PRM1|RJ[178])/.test(a.type||'');}
-module.exports={parse,profile,isJet,typeCount:types.size};
+// Training estimates, not certified performance limits. Keep the same response
+// in the speed controller, restriction look-ahead and rolling turn predictor.
+function speedRate(a,accelerating){
+ const jet=isJet(a),heavy=['H','J'].includes(a.wake)||/^(A33|A34|A35|A38|B74|B76|B77|B78|MD11)/.test(a.type);
+ const base=jet?(heavy?1.42:1.85):a.wake==='L'?1.1:1.62;
+ const climb=Math.max(-1,Math.min(1,(a.verticalSpeed||0)/2500));
+ const effort=(accelerating?1:-1)*climb;
+ const bank=Math.abs(a.bank||0)/25;
+ return base*(a.responseFactor||1)*(accelerating?.92:1)*(1-.22*effort)*(1+(accelerating?-.12:.06)*bank);
+}
+function nextIAS(a,current,target,dt){
+ const error=target-current;
+ const rate=speedRate(a,error>0);
+ // Ease into capture, without carrying positive acceleration through a reduction.
+ const limit=Math.min(rate,Math.max(.35,Math.abs(error)/2));
+ return current+Math.sign(error)*Math.min(Math.abs(error),dt*limit);
+}
+function transitionTime(a,change,accelerating){
+ return change<=0?0:change/(speedRate(a,accelerating)*.87)+4;
+}
+// Signed FPM. Model a normal clearance, not the special ILS/crossing modes.
+function verticalSpeed(a,dt,toIas){
+ const error=a.targetAltitude-a.altitude,sign=Math.sign(error);
+ if(!sign||!dt)return 0;
+ const p=profile(a,sign>0?'climb':'descent',toIas),known=types.has(a.type);
+ const base=(known&&(sign>0?p.roc:p.rod))||a.rate;
+ const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+ const speedFactor=clamp(a.ias/Math.max(60,p.ias),.72,1.18);
+ // Leave energy for slowing on descent or accelerating on climb.
+ const energy=clamp(1-sign*((a.targetIAS??a.ias)-a.ias)/150,.68,1.08);
+ // Allocate less vertical performance during a bank and while cleaning up
+ // changes in kinetic energy. Shallow the descent near the terminal area.
+ const bankFactor=Math.cos((a.bank||0)*Math.PI/180);
+ const terminal=sign<0?clamp(.65+a.altitude/14000,.68,1):1;
+ const nominal=clamp(Math.max(sign<0?a.requiredDescent||0:0,base*a.verticalFactor*speedFactor*energy*bankFactor*terminal),180,5000);
+ const accel=clamp(nominal/10,35,250); // FPM per second
+ const capture=Math.sqrt(2*accel*60*Math.abs(error));
+ const goal=sign*Math.min(nominal,capture*.85),prev=a.verticalSpeed||0;
+ return prev+clamp(goal-prev,-accel*dt,accel*dt);
+}
+module.exports={parse,profile,isJet,verticalSpeed,speedRate,nextIAS,transitionTime,typeCount:types.size};

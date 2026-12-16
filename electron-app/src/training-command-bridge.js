@@ -3,6 +3,41 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {normalizeCommand}=require('./training-commands');
 class TrainingCommandBridge{
+ situSync(value){
+  const file=path.join(this.folder,'situ-sync.json');
+  if(typeof value==='boolean'){
+   fs.mkdirSync(this.folder,{recursive:true});fs.writeFileSync(file,JSON.stringify(value));
+   this.syncEnabled=value;this.syncQueue=[];
+  }
+  if(this.syncEnabled===undefined){try{this.syncEnabled=JSON.parse(fs.readFileSync(file,'utf8'))===true;}catch{this.syncEnabled=false;}}
+  return this.syncEnabled;
+ }
+ syncAccepted(v,command,result,peer){
+  if(!this.binding||!this.situSync()||this.snapshot?.sessionId!==v.sessionId||result?.sessionId!==v.sessionId||result.replay?.playing)return;
+  const a=result.aircraft?.find(a=>a.active&&a.callsign===v.callsign);if(!a)return;
+  for(const item of command.split(',').map(s=>s.trim())){
+   let order=require('./training-pilot-tags').order(item);
+   if(['RESTRICTIONS SPEED CLEAR','SPEED PUBLISHED'].includes(item))order={field:'IAS',value:'0'};
+   if(!order)continue;
+   let {field,value}=order;
+   if(field==='HDG'&&value==='PRESENT')value=String(Math.round(a.targetMagneticHeading)%360||360);
+   if(field==='MACH')value=String(Math.round(Number(value)*100));
+   if(field==='APP'){field='ALT';value=value==='CLEAR'?'1':'0';}
+   if(!['ALT','IAS','MACH','HDG','DCT','SQ','RATE'].includes(field)||!/^[A-Z0-9_-]{1,16}$/.test(value))continue;
+   this.syncQueue??=[];
+   this.syncQueue.push({peer,token:this.token,at:Date.now(),data:[v.callsign,field,value].join('|')});
+   if(this.syncQueue.length>100)this.syncQueue.shift();
+  }
+ }
+ takeSync(peer){
+  const out=[];
+  this.syncQueue=(this.syncQueue||[]).filter(r=>{
+   if(r.token!==this.token||Date.now()-r.at>5000||!this.syncEnabled)return false;
+   if(r.peer!==peer)return true;
+   out.push(r.data);return false;
+  });
+  return out;
+ }
  constructor(folder,channel,client,connector,options={}){this.folder=folder;this.channel=channel;this.client=client;this.connector=connector;this.port=options.port??(channel==='test'?6815:6816);this.file=path.join(folder,'Binding.json');this.requests=new Map();this.revision=0;this.selected='';this.lastChanged=0;this.tagRequests=new Map();this.pilotOrders=new Map();}
  fingerprint(){return this.client.pair?crypto.createHash('sha256').update(this.client.pair.url+'|'+this.client.pair.token).digest('hex'):'';}
  speedPresets(value){this.presets??=new(require('./training-speed-presets').SpeedPresets)(path.dirname(this.folder));return {slots:value?.slots!==undefined?this.presets.set(value.slots):this.presets.get()};}
@@ -34,7 +69,7 @@ class TrainingCommandBridge{
   if(req.method==='GET'&&/^\/result\?id=[A-Za-z0-9_-]{8,100}$/.test(req.url)){const r=this.requests.get(req.url.slice(11));return this.reply(res,200,r?{state:r.state,message:r.message}:{state:'error',message:'Command expired.'});}
   if(req.method==='GET'&&req.url.startsWith('/pilot-')){
    const u=new URL(req.url,'http://127.0.0.1'),peer=this.connector.peerForPort(Number(u.searchParams.get('port')));if(!peer||!this.valid()||!this.snapshot||Date.now()-this.updated>5000)throw Error('Current instructor connection required.');
-   const model=require('./training-pilot-tags');if(u.pathname==='/pilot-state')return this.reply(res,200,{sessionId:this.snapshot.sessionId,tags:model.rows(this.snapshot,peer,this.pilotOrders)});
+   const model=require('./training-pilot-tags');if(u.pathname==='/pilot-state')return this.reply(res,200,{sessionId:this.snapshot.sessionId,sync:this.takeSync(peer),tags:model.rows(this.snapshot,peer,this.pilotOrders)});
    if(u.pathname==='/pilot-menu'){const a=this.snapshot.aircraft.find(a=>a.callsign===u.searchParams.get('callsign')&&a.active);if(!a)throw Error('Aircraft is no longer active.');const field=u.searchParams.get('field');this.namedControlSlots();this.speedPresets();this.altitudePresets();const base=model.menu(field,a,this.snapshot);if(field==='ADV'){const available=require('./training-routes').builtInStars.procedures.filter(p=>p.airport===a.destination&&p.runway!==a.arrivalRunway&&a.procedures?.includes(p.name)&&(!this.snapshot.runways||this.snapshot.runways.some(r=>r.airport===p.airport&&r.name===p.runway)));base.unshift(...[...new Set(available.map(p=>p.runway))].sort().map(r=>'Divert to runway '+r));base.push('Set vertical rate','Cancel approach');}const quick=this.namedSlots.choices(field),dynamic=field==='IAS'?this.presets.choices():field==='ALT'?this.altitudeSlots.choices():[];return this.reply(res,200,{sessionId:this.snapshot.sessionId,choices:[...quick,...dynamic,...base]});}
    throw Error('Unknown pilot UI request.');
   }
@@ -54,7 +89,7 @@ class TrainingCommandBridge{
   if(!/^[A-Za-z0-9_-]{8,100}$/.test(v.id||'')||!v.callsign)throw Error('Select an aircraft before issuing a command.');const command=normalizeCommand(v.command);
   for(const [id,r]of this.requests)if(Date.now()-r.created>120000)this.requests.delete(id);if(this.requests.has(v.id))return this.reply(res,202,{state:'pending'});if(this.requests.size>=512)throw Error('Too many pending commands.');
   if(['RESTRICTIONS SPEED CLEAR','SPEED PUBLISHED'].includes(command)){const old=this.pilotOrders.get(v.callsign);if(old){delete old.IAS;delete old.MACH;}}const peer=this.connector.peerForPort(v.port),picked=require('./training-pilot-tags').order(command);const row={state:'pending',message:'Waiting for server.',created:Date.now()};if(picked){const state=this.pilotOrders.get(v.callsign)||{};state[picked.field]={...picked,peer,state:'pending',id:v.id,revision:++this.revision};this.pilotOrders.set(v.callsign,state);row.pilotOrder=state[picked.field];}this.requests.set(v.id,row);const binding=this.binding,token=this.token;
-  this.execute(v,command,binding,token).then(result=>{if(row.pilotOrder&&command==='HDG PRESENT'){const a=result?.aircraft?.find(a=>a.callsign===v.callsign);if(Number.isFinite(a?.targetMagneticHeading))row.pilotOrder.value=String(Math.round(a.targetMagneticHeading)%360||360);}row.state='done';if(row.pilotOrder)row.pilotOrder.state='done';row.message=v.callsign+': '+command+' applied to the training server.';},e=>{row.state='error';if(row.pilotOrder)row.pilotOrder.state='error';row.message=String(e.message||'Training command failed.').slice(0,300);});return this.reply(res,202,{state:'pending'});
+  this.execute(v,command,binding,token).then(result=>{if(row.pilotOrder&&command==='HDG PRESENT'){const a=result?.aircraft?.find(a=>a.callsign===v.callsign);if(Number.isFinite(a?.targetMagneticHeading))row.pilotOrder.value=String(Math.round(a.targetMagneticHeading)%360||360);}if(this.token===token&&this.binding===binding)this.syncAccepted(v,command,result,peer);row.state='done';if(row.pilotOrder)row.pilotOrder.state='done';row.message=v.callsign+': '+command+' applied to the training server.';},e=>{row.state='error';if(row.pilotOrder)row.pilotOrder.state='error';row.message=String(e.message||'Training command failed.').slice(0,300);});return this.reply(res,202,{state:'pending'});
  }catch(e){if(!res.destroyed&&!res.headersSent)this.reply(res,400,{state:'error',message:String(e.message||'Training request failed.').slice(0,300)});}}
  async execute(v,command,binding,token,expectedPeer=null){this.check(v);const state=await this.client.state(),shot=await this.client.aircraft(binding.slot);if(this.binding!==binding||this.token!==token)throw Error('Instructor connection changed.');this.check(v);if(expectedPeer&&this.connector.peerForPort(v.port)!==expectedPeer)throw Error('Instructor socket changed.');if(shot.sessionId!==v.sessionId||!shot.aircraft.some(a=>a.callsign===v.callsign&&a.active))throw Error('Scenario/aircraft changed.');const slot=state.slots.find(s=>s.id===binding.slot);if(!slot)throw Error('Server slot unavailable.');return await this.client.action(binding.slot,'command',slot.epoch,{sessionId:v.sessionId,callsign:v.callsign,command});}
  close(){clearInterval(this.timer);this.disable();this.server?.closeAllConnections();this.server?.close();this.server=null;}

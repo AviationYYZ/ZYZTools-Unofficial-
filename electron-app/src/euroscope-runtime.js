@@ -9,7 +9,7 @@ function readDllVersion(bytes){
  return versions.size===1?[...versions][0]:null;
 }
 const queryRunning=()=>new Promise((resolve,reject)=>cp.execFile('tasklist.exe',['/FI','IMAGENAME eq EuroScope.exe','/FO','CSV','/NH'],{windowsHide:true,timeout:3000},(e,s)=>e?reject(e):resolve(/(?:^|\r?\n)"EuroScope\.exe",/i.test(s))));
-const moduleCommand="$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $paths=@(Get-Process -Name EuroScope -ErrorAction SilentlyContinue | ForEach-Object { $_.Modules | Where-Object ModuleName -eq 'PreferredCYYZPdcPlugin.dll' | ForEach-Object FileName }); ConvertTo-Json -Compress -InputObject $paths";
+const moduleCommand="$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $paths=@(Get-Process -Name EuroScope -ErrorAction SilentlyContinue | ForEach-Object { $mods=$_.Modules; if(!$mods -or !$mods.Count){throw 'Cannot inspect EuroScope modules'}; $mods | Where-Object ModuleName -eq 'PreferredCYYZPdcPlugin.dll' | ForEach-Object FileName }); ConvertTo-Json -Compress -InputObject $paths";
 async function query(){
  if(!await queryRunning())return {running:false,paths:[]};
  const windows=process.env.SystemRoot||'C:\\Windows';
@@ -30,6 +30,23 @@ class DllGuard{
    const result={id,version:readDllVersion(fs.readFileSync(file))};
    this.versions.set(file,result);return result;
   }catch{return null;}
+ }
+ async assertInstallable(folder){
+  const target=path.join(folder,dllName);
+  let dest;
+  try{dest=fs.statSync(target,{bigint:true});}catch(e){if(e.code==='ENOENT')return;throw e;}
+  // Never use the runtime/version cache for a write decision. Include all
+  // channels and all processes; junctions and hard links can alias the DLL.
+  const state=await this.running();
+  if(state===false||state?.running===false)return;
+  if(!Array.isArray(state?.paths))throw Error('Cannot verify which plugin DLL EuroScope is using. Close EuroScope before replacing '+target);
+  const canonical=p=>fs.realpathSync.native(p).toLowerCase();
+  const destPath=canonical(target);
+  for(const p of state.paths){
+   const info=fs.statSync(p,{bigint:true});
+   if(canonical(p)===destPath||(dest.ino!==0n&&dest.ino===info.ino&&dest.dev===info.dev))
+    throw Error('EuroScope is using the destination DLL: '+target+'. Close the instance using it before updating.');
+  }
  }
  async check(folder,force=false){
   if(!this.pending&&(force||this.checked===undefined||Date.now()-this.checked>1500)){

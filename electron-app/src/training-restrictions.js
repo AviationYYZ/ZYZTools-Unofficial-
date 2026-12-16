@@ -7,11 +7,17 @@ function cross(a,fix,altitude){route(a,fix);if(!Number.isFinite(altitude)||altit
 function clearCross(a){a.crossingRestrictions=[];a.crossingNotice='';}
 function update(a,fixes,geometry){
  if(a.speedRestrictions?.length){
+  const through=flight.closingFlyBy(a,geometry);
   a.speedRestrictions=a.speedRestrictions.filter(r=>{
+   if(r.fix===through)return true;
    if(!a.remaining.includes(r.fix))return false;
    const fix=fixes.find(w=>w.name===r.fix);if(!fix)return true;
    const index=a.remaining.indexOf(r.fix),previous=index?fixes.find(w=>w.name===a.remaining[index-1]):a.legStart;
-   const g=geometry(a,fix);r.closestDistance=Math.min(r.closestDistance??Infinity,g.distance);if(g.distance<=.15)return false;
+   const g=geometry(a,fix);r.closestDistance=Math.min(r.closestDistance??Infinity,g.distance);
+   // While following the route, the sequencer owns passage. Proximity alone
+   // can otherwise release the speed before the aircraft crosses the fix.
+   if(a.navigation==='route'&&index===0&&!['localizer captured','glideslope captured'].includes(a.approachState))return true;
+   if(g.distance<=.15)return false;
    // Vectors/ILS may leave earlier STAR fixes unsequenced. Passing the actual
    // fix abeam releases the restriction without requiring those fixes first.
    const ahead=g.distance*Math.cos((g.bearing-a.heading)*Math.PI/180);
@@ -20,7 +26,7 @@ function update(a,fixes,geometry){
    return true;
   });
   if(!a.speedRestrictions.length)clearSpeed(a);
-  else{a.speedRestrictions.sort((x,y)=>route(a,x.fix)-route(a,y.fix));const r=a.speedRestrictions[0];a.targetIAS=r.knots;a.speedNotice=r.knots+' IAS until '+r.fix;a.speedMode='restriction';a.iasCommand=true;}
+  else{a.speedRestrictions.sort((x,y)=>a.remaining.indexOf(x.fix)-a.remaining.indexOf(y.fix));const r=a.speedRestrictions[0];a.targetIAS=r.knots;a.speedNotice=r.knots+' IAS until '+r.fix;a.speedMode='restriction';a.iasCommand=true;}
  }
  if(!a.crossingRestrictions?.length)return null;
  a.crossingRestrictions=a.crossingRestrictions.filter(r=>{if(a.remaining.includes(r.fix))return true;a.crossingNotice=r.fix+' crossing '+(Math.abs(a.altitude-r.altitude)<=100?'met':'missed')+' at '+Math.round(a.altitude)+' ft';return false;});

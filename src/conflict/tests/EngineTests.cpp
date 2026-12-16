@@ -8,6 +8,18 @@ static void require(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 static Aircraft plane(std::string id,Vec p,double heading=90){Aircraft a;a.id=id;a.p=p;a.heading=heading;a.altitude=10000;a.gs=180;a.wake='M';a.correlated=true;return a;}
 static Alert check(Aircraft a,Aircraft b,bool early=false,std::vector<Runway>r={}){auto v=scan({a,b},Config{},r,early);return v.count(a.id)?v[a.id]:Alert{};}
 int main(){int passed=0,failed=0;auto test=[&](const char*name,std::function<void()>f){try{f();std::cout<<"PASS "<<name<<"\n";++passed;}catch(std::exception&e){std::cout<<"FAIL "<<name<<": "<<e.what()<<"\n";++failed;}};
+ test("CA polygon and inclusive altitude limits",[]{
+  auto a=plane("A",{0,0}),b=plane("B",{1,0}),c=plane("C",{2,0});
+  std::vector<IgnoreZone> zones={{9900,10000,{{-1,-1},{1.5,-1},{1.5,1},{-1,1}}}};
+  a.arrival=b.arrival=c.arrival=true;
+  for(bool early:{false,true}){
+   b.altitude=9900;
+   require(scan({a,b},Config{},{},early,zones).empty(),"inside");
+   auto result=scan({a,b,c},Config{},{},early,zones);
+   require(result.at("A").other=="C"&&result.at("B").other=="C","outside pair");
+   for(int alt:{9899,10001}){b.altitude=alt;require(scan({a,b},Config{},{},early,zones).size()==2,"outside band");}
+  }
+ });
  test("45 second yellow",[]{auto a=plane("A",{0,0}),b=plane("B",{7.5,0},270);auto v=check(a,b);require(v.stage==Stage::Yellow&&std::abs(v.seconds-45)<.01,"wrong entry");});
  test("30 second red",[]{require(check(plane("A",{0,0}),plane("B",{6,0},270)).stage==Stage::Red,"wrong stage");});
  test("15 second urgent",[]{require(check(plane("A",{0,0}),plane("B",{4.5,0},270)).stage==Stage::Urgent,"wrong stage");});

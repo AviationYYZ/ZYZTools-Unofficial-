@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("preferredCyyzPdc", {
   trainingSector: (choose=false) => ipcRenderer.invoke('training:sector',choose),
     trainingInstructor: (action,value) => ipcRenderer.invoke('training:instructor',action,value),
   trainingMultiplayer: (action,value) => ipcRenderer.invoke('training:multiplayer',action,value),
+  caZones:(folder,value)=>ipcRenderer.invoke('conflict:zones',folder,value),
   loadConflict: (folder) => ipcRenderer.invoke('conflict:load', folder),
   saveConflict: (folder,config) => ipcRenderer.invoke('conflict:save', folder,config),
   importConflictSound: (folder,kind) => ipcRenderer.invoke('conflict:sound', folder,kind),

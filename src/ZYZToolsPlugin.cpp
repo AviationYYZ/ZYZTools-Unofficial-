@@ -2322,14 +2322,113 @@ public:
         ObserveStatisticsRadarTarget(RadarTarget);
     }
 
+    // Local opt-in position recorder. No socket writes, controller messages,
+    // login data, pilot names or remarks. Close each frame independently.
+    std::string liveReplayFile;
+    ULONGLONG liveReplayStart=0,liveReplayLast=0;
+    void RecordScopeTraffic()
+    {
+        const int connection=GetConnectionType();
+        if(connection!=CONNECTION_TYPE_DIRECT && connection!=CONNECTION_TYPE_VIA_PROXY && connection!=CONNECTION_TYPE_SIMULATOR_CLIENT && connection!=CONNECTION_TYPE_SWEATBOX){liveReplayFile.clear();return;}
+        const auto now=GetTickCount64();
+        if(now-liveReplayLast<4500)return;
+        liveReplayLast=now;
+        char base[MAX_PATH]{};
+        const auto n=GetEnvironmentVariableA("APPDATA",base,MAX_PATH);
+        if(!n||n>=MAX_PATH)return;
+#ifdef ZYZTOOLS_TEST_BUILD
+        const std::string dir=std::string(base)+"\\ZYZTools-test\\Sweatbox Replays\\";
+#else
+        const std::string dir=std::string(base)+"\\ZYZTools\\Sweatbox Replays\\";
+#endif
+        if(GetFileAttributesA((dir+"live.enabled").c_str())==INVALID_FILE_ATTRIBUTES){liveReplayFile.clear();return;}
+        const bool local=m_trainingCommands.LocalPlaybackOrTraining();
+        if(local){
+            std::ifstream playback(dir+"playback.active");
+            long long stamp=0;
+            if(playback>>stamp && std::time(nullptr)-stamp<15){liveReplayFile.clear();return;}
+        }
+        const bool fresh=liveReplayFile.empty();
+        if(fresh){
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            liveReplayFile=dir+std::to_string(ms)+"-live-"+std::to_string(GetCurrentProcessId())+".zyzr";
+            liveReplayStart=now;
+        }
+        std::ostringstream rows;
+        rows.imbue(std::locale::classic());
+        rows<<std::setprecision(10)<<'[';
+        auto clean=[](const char* value,size_t limit=16){
+            std::string s;
+            if(value)for(;*value&&s.size()<limit;++value){
+                const char c=*value;
+                if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='/'||c=='-'||c=='_'||c=='.'||c==' ')s+=c;
+            }
+            return s;
+        };
+        int count=0;
+        for(auto a=RadarTargetSelectFirst();a.IsValid();a=RadarTargetSelectNext(a)){
+            const auto p=a.GetPosition();if(!p.IsValid())continue;
+            const auto point=p.GetPosition();const auto cs=clean(a.GetCallsign());
+            const double heading=p.GetReportedHeadingTrueNorth();
+            if(cs.empty()||!std::isfinite(heading)||!std::isfinite(point.m_Latitude)||!std::isfinite(point.m_Longitude))continue;
+            if(count++)rows<<',';
+            rows<<"[\""<<cs<<"\","<<point.m_Latitude<<','<<point.m_Longitude<<','<<p.GetPressureAltitude()
+                <<','<<a.GetGS()<<','<<heading<<",\""<<clean(p.GetSquawk(),4)<<"\"";
+            auto fp=a.GetCorrelatedFlightPlan();
+            if(fp.IsValid()){
+                const auto data=fp.GetFlightPlanData();
+                rows<<",\""<<clean(data.GetAircraftFPType())<<"\",\""<<clean(data.GetOrigin())<<"\",\""
+                    <<clean(data.GetDestination())<<"\",\""<<clean(data.GetRoute(),512)<<"\",\""
+                    <<clean(data.GetArrivalRwy())<<"\","<<data.GetFinalAltitude()<<",\""
+                    <<clean(fp.GetTrackingControllerCallsign())<<"\","<<fp.GetControllerAssignedData().GetClearedAltitude();
+            }
+            rows<<']';
+        }
+        rows<<']';
+        std::ofstream file(liveReplayFile,std::ios::binary|std::ios::app);
+        auto frame=[&](double time,const std::string &data){
+            const DWORD size=static_cast<DWORD>(data.size());
+            file.write(reinterpret_cast<const char*>(&time),8);
+            file.write(reinterpret_cast<const char*>(&size),4);
+            file.write(data.data(),size);
+        };
+        if(fresh)frame(-1,local?"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Training backup\",\"waypoints\":[],\"variation\":0}":"{\"format\":\"ZYZLive1\",\"name\":\"EuroScope - Live traffic\",\"waypoints\":[],\"variation\":0}");
+        frame(double(now-liveReplayStart)/1000.0,rows.str());
+        file.close();
+        if(file&&fresh)DisplayUserMessage("ZYZTools","Replay","Traffic recording started on this PC.",true,true,false,false,false);
+        if(!file){
+            liveReplayFile.clear();liveReplayLast=now;
+            DisplayUserMessage("ZYZTools","Replay","Unable to write local traffic recording. Check storage.",true,true,false,false,false);
+        }
+    }
+
     void OnTimer(int Counter) override
     {
+        try{RecordScopeTraffic();}catch(...){liveReplayFile.clear();}
         TickWaypointAlerts();
         if (Counter % 2 == 0) PollGlobalAnnouncement();
         const auto trainingSelf=ControllerMyself();
         CFlightPlan trainingFp=FlightPlanSelectASEL(); CRadarTarget trainingRt=RadarTargetSelectASEL();
         const std::string trainingSelected=trainingFp.IsValid()?trainingFp.GetCallsign():trainingRt.IsValid()?trainingRt.GetCallsign():"";
         const std::string trainingResult=m_trainingCommands.Tick(trainingSelected,GetConnectionType()==CONNECTION_TYPE_DIRECT&&trainingSelf.IsValid()?trainingSelf.GetCallsign():"");
+        for(const auto &row:m_trainingCommands.TakeSituAssignments()){
+            if(GetConnectionType()!=CONNECTION_TYPE_DIRECT)break;
+            std::istringstream stream(row);std::string cs,field,value;
+            if(!std::getline(stream,cs,'|')||!std::getline(stream,field,'|')||!std::getline(stream,value)||value.empty()||value.size()>16)continue;
+            if(!m_trainingCommands.PilotAircraft(cs))continue;
+            auto fp=FlightPlanSelect(cs.c_str());if(!fp.IsValid())continue;
+            auto cad=fp.GetControllerAssignedData();
+            const int n=std::atoi(value.c_str());
+            bool ok=false;
+            if(field=="ALT"&&n>=0&&n<=60000)ok=cad.SetClearedAltitude(n);
+            else if(field=="IAS"&&n>=0&&n<=400){if(cad.GetAssignedMach())cad.SetAssignedMach(0);ok=cad.SetAssignedSpeed(n);}
+            else if(field=="MACH"&&n>0&&n<100){if(cad.GetAssignedSpeed())cad.SetAssignedSpeed(0);ok=cad.SetAssignedMach(n);}
+            else if(field=="HDG"&&n>0&&n<=360)ok=cad.SetAssignedHeading(n);
+            else if(field=="DCT")ok=cad.SetDirectToPointName(value.c_str());
+            else if(field=="RATE"&&n>0&&n<=6000)ok=cad.SetAssignedRate(n);
+            else if(field=="SQ"&&value.size()==4)ok=cad.SetSquawk(value.c_str());
+            if(!ok)DisplayUserMessage("ZYZTools","TRAINING",(cs+": EuroScope declined "+field+" tag sync.").c_str(),true,true,false,false,false);
+        }
         RefreshPilotAircraftList();
         if(!trainingResult.empty()) DisplayUserMessage("ZYZTools","TRAINING",trainingResult.c_str(),true,true,false,false,false);
         if (m_conflict) {m_conflict->trainingVerified=m_trainingCommands.ConflictTelemetry(m_conflict->trainingAircraft);m_conflict->OnTimer(Counter);}
@@ -6239,6 +6338,33 @@ public:
         }
         if (!m_plugin || Phase != REFRESH_PHASE_AFTER_LISTS)
             return;
+        if(auto* caModule=m_plugin->m_conflict.get();caModule&&(caModule->drawing||!caModule->zones.empty())){
+            const RECT area=GetRadarArea();
+            const int saved=SaveDC(hDC);
+            if(saved){
+                IntersectClipRect(hDC,area.left,area.top,area.right,area.bottom);
+                SelectObject(hDC,GetStockObject(DC_PEN));
+                SetBkMode(hDC,TRANSPARENT);
+                auto render=[&](const ca::IgnoreZone& zone,bool draft){
+                    auto color=draft?RGB(80,230,255):RGB(255,170,65);
+                    SetDCPenColor(hDC,color);SetTextColor(hDC,color);
+                    std::vector<POINT> path;
+                    for(auto v:zone.vertices){
+                        auto ll=ca::unproject(v);CPosition pos;pos.m_Latitude=ll.first;pos.m_Longitude=ll.second;
+                        auto pt=ConvertCoordFromPositionToPixel(pos);path.push_back(pt);
+                        if(draft){MoveToEx(hDC,pt.x-3,pt.y,nullptr);LineTo(hDC,pt.x+4,pt.y);}
+                    }
+                    if(path.size()>2)path.push_back(path.front());
+                    if(path.size()>1)Polyline(hDC,path.data(),int(path.size()));
+                    auto label=std::string(draft?"CA DRAW  Left: corner / Right: finish  ":"CA IGNORE ")+std::to_string(zone.low)+"-"+std::to_string(zone.high)+" ft";
+                    if(draft||!path.empty())TextOutA(hDC,draft?area.left+15:path.front().x,draft?area.bottom-45:path.front().y,label.c_str(),int(label.size()));
+                };
+                for(auto&z:caModule->zones)if(z.active&&!z.invisible)render(z,false);
+                if(caModule->drawing)render(caModule->draft,true);
+                RestoreDC(hDC,saved);
+            }
+            if(caModule->drawing){AddScreenObject(28761,"CAZONE",area,false,"Left: corner / right: finish");return;}
+        }
         m_plugin->EnsureRadarKeyHook();
         RefreshTheme();
         DrawTrainingPrediction(hDC);
@@ -6621,6 +6747,17 @@ public:
 
     void OnClickScreenObject(int ObjectType, const char *sObjectId, POINT Pt, RECT Area, int Button) override
     {
+        if(ObjectType==28761&&m_plugin&&m_plugin->m_conflict){
+            auto& mod=*m_plugin->m_conflict;
+            if(!mod.drawing)return;
+            if(Button==BUTTON_RIGHT)mod.zoneCommand("done");
+            else if(Button==BUTTON_LEFT&&mod.draft.vertices.size()<128){
+                auto pos=ConvertCoordFromPixelToPosition(Pt);
+                mod.draft.vertices.push_back(ca::project(pos.m_Latitude,pos.m_Longitude));
+                RequestRefresh();
+            }
+            return;
+        }
         if(m_plugin&&ObjectType==SCREEN_OBJECT_FIXWATCH_POINT&&Button==BUTTON_LEFT&&m_plugin->m_radarPick=="FIXPOINT"){
             std::string nearest;double best=48.0*48.0;
             for(const int type:{SECTOR_ELEMENT_FIX,SECTOR_ELEMENT_VOR,SECTOR_ELEMENT_NDB})

@@ -25,6 +25,11 @@
   liveCallsign=live?a.callsign:null;$('training_callsign').readOnly=live;centre={lat:a.lat,lon:a.lon};editorDirty=false;renderMap();preview();
  }
  function draw(state){
+  window.showTrainingReplay?.('localReplay',state,async payload=>{
+   const result=await api.training('replay',payload);
+   if(payload.op!=='list')draw(await api.training('status'));
+   return result;
+  });
   profileEditor.set(state.scenario.jetSpeedProfile,state.sessionId,state.scenario.aircraftSpeedProfiles,state.scenario.automaticSpeedMode||'fixed');
   current=state;$('trainingAddress').value=state.host||'127.0.0.1';
   if(document.activeElement!==$('trainingUpdateRate'))$('trainingUpdateRate').value=String(state.positionUpdateHz??0.2);
